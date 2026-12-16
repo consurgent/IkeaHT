@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "session.hpp"
+#include "reduction.hpp"
 
 namespace ikea::ht::detail {
 // A lane has exactly one producer and one owner. Only the signal is
@@ -14,12 +14,22 @@ class Port {
     std::atomic<Signal> signal{Signal::free};
     Command* op = nullptr;
     unsigned count = 0, done = 0;
-    bool scan = false, again = false, interrupted = false;
+    bool scan = false, again = false, interrupted = false, grouped = false;
     size_t index = 0;
     std::exception_ptr error;
     Word *codes, *values;
     size_t* positions;
     uint8_t* found;
+    // Keep raw and representative rows together. Switching between
+    // them must not publish a nearly empty box on every lane.
+    Word tickets[wave_limit / 64];
+    void mark(unsigned i) noexcept {
+      if (!grouped) {
+        std::fill_n(tickets, wave_limit / 64, 0);
+        grouped = true;
+      }
+      tickets[i / 64] |= Word(1) << (i % 64);
+    }
     Wave wave(unsigned start, unsigned rows) const {
       return {codes + start, values + start, found + start, rows};
     }
@@ -50,6 +60,7 @@ class Port {
   std::unique_ptr<size_t[]> indices;
   std::unique_ptr<uint8_t[]> answers;
   unsigned incoming = 0, outgoing = 0, scans = 0, full = 0;
+  Replies replies;
   Command* current = nullptr;
 
   static void advance(unsigned& i, unsigned n) noexcept {
@@ -136,6 +147,26 @@ class Port {
           state.scan_interrupted |= s.interrupted;
           state.processed += !s.interrupted;
         }
+      } else if (b.grouped) {
+        // Only nonthrowing reads are reducible. The frame takes
+        // responsibility for accounting and the user callback.
+        assert(b.op->reading && b.done == b.count && !b.error);
+        unsigned begin = 0;
+        while (begin < b.done) {
+          auto bits = b.tickets[begin / 64] >> (begin % 64);
+          bool ticket = bits & 1;
+          auto n = std::min(
+              {(ticket ? unsigned(std::countr_one(bits)) : unsigned(std::countr_zero(bits))),
+               64 - begin % 64, b.done - begin});
+          auto rows = b.wave(begin, n);
+          if (ticket)
+            replies.accept(rows, b.positions + begin);
+          else {
+            state.processed += n;
+            b.op->deliver(rows, 0, b.positions + begin);
+          }
+          begin += n;
+        }
       } else {
         if (b.error) {
           if (!state.execution_error)
@@ -170,6 +201,7 @@ class Port {
     b.op = &cmd;
     b.done = b.count = 0;
     b.scan = false;
+    b.grouped = false;
     ++cmd.session.outstanding;
     lane.partial = &b;
     return b;
@@ -191,7 +223,7 @@ class Port {
       throw std::length_error("team exceeds its transport budget");
     return sizeof(Port) + n * (ends + credits * box);
   }
-  Port(Assignment a, unsigned rows, unsigned credits, unsigned probes)
+  Port(Assignment a, unsigned rows, unsigned credits, unsigned probes, size_t spare)
       : peers(a.workers),
         capacity(rows),
         depth(credits),
@@ -202,7 +234,8 @@ class Port {
         boxes(new Box[size_t(peers) * depth]),
         data(new Word[size_t(peers) * depth * capacity * 2]),
         indices(new size_t[size_t(peers) * depth * capacity]),
-        answers(new uint8_t[size_t(peers) * depth * capacity]) {
+        answers(new uint8_t[size_t(peers) * depth * capacity]),
+        replies(spare) {
     for (unsigned i = 0; i < peers; ++i) {
       send[i].slots = boxes.get() + size_t(i) * depth;
       for (unsigned j = 0; j < depth; ++j) {
@@ -219,6 +252,7 @@ class Port {
     receive[source].slots = producer.send[dest].slots;
   }
   bool scanning() const noexcept { return scans != 0; }
+  size_t workspace() const noexcept { return replies.bytes(); }
   // Up to B unassigned rows can fill a partial and start at most one
   // further box per lane. Only this producer can consume that credit.
   // When the guarantee would stall, route to actual destinations only.
@@ -234,7 +268,9 @@ class Port {
   bool service(Owner& owner) noexcept {
     // Always give both directions a turn, including during backpressure.
     bool work = execute(owner);
-    return deliver() || work;
+    // One expansion can produce a full wave of callbacks. Stop
+    // there, even when one box completed several frames.
+    return replies.deliver() || deliver() || work;
   }
   void scan(Command& cmd, size_t index, Owner& owner) noexcept {
     if (current)
@@ -252,7 +288,17 @@ class Port {
       publish(lane);
     }
   }
-  void route(Command& cmd, Wave w, size_t base, Owner* owner) noexcept {
+  bool reduce(Command& cmd, size_t base, unsigned total, ReadGroup& group, unsigned n,
+              Owner& owner) noexcept {
+    size_t ticket;
+    if (!replies.reserve(cmd, base, total, group, n, ticket))
+      return false;
+    route(cmd, {group.rows.codes, nullptr, nullptr, n}, ticket, &owner, true);
+    // Even an almost empty packet must afford service to other producers.
+    service(owner);
+    return true;
+  }
+  void route(Command& cmd, Wave w, size_t base, Owner* owner, bool grouped = false) noexcept {
     if (current && current != &cmd)
       seal();
     current = &cmd;
@@ -260,6 +306,8 @@ class Port {
       auto& lane = send[placement.owner(w.codes[i])];
       auto& b = lane.partial ? *lane.partial : claim(lane, cmd, owner);
       auto j = b.count++;
+      if (grouped)
+        b.mark(j);
       b.codes[j] = w.codes[i];
       if (w.values)
         b.values[j] = w.values[i];

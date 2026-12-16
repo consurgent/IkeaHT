@@ -16,12 +16,14 @@ struct Session;
 struct Command {
   Session& session;
   std::unique_ptr<Command> next;
-  explicit Command(Session& s) : session(s) {}
+  const bool reading;
+  explicit Command(Session& s, bool read) : session(s), reading(read) {}
   virtual ~Command() = default;
   // Only application of a request may cross to the owner. The producer
   // alone delivers rows and changes session accounting.
   virtual void apply(Owner&, Wave, unsigned&) const = 0;
-  virtual void deliver(Wave, size_t, const size_t* = nullptr) noexcept = 0;
+  virtual void deliver(Wave, size_t, const size_t* = nullptr,
+                       const uint8_t* = nullptr) noexcept = 0;
 };
 
 struct Session {

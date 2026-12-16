@@ -30,6 +30,15 @@ void* operator new[](size_t n) {
   }
   return ::operator new(n);
 }
+// Sanitizer runtimes can provide a separate nonthrowing allocator.
+// The optional reply pool must see the same injected failure there.
+void* operator new[](size_t n, const std::nothrow_t&) noexcept {
+  try {
+    return ::operator new[](n);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
 [[gnu::noinline]] void operator delete(void* p) noexcept {
   std::free(p);
 }
@@ -41,6 +50,9 @@ void operator delete[](void* p) noexcept {
 }
 void operator delete[](void* p, size_t) noexcept {
   ::operator delete(p);
+}
+void operator delete[](void* p, const std::nothrow_t&) noexcept {
+  ::operator delete[](p);
 }
 
 void interrupted_bucket() {
@@ -225,9 +237,33 @@ void failed_packet() {
   CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == 2);
 }
 
+void optional_reconstruction() {
+  ht::table<unsigned> t({.seed = 182, .workers = 2});
+  std::vector<unsigned> keys(256, 22);
+  unsigned delivered = 0;
+  auto h = t.prepare([&](ht::completion c) noexcept {
+    CHECK(c && c.submitted == keys.size() && c.delivered == keys.size());
+    CHECK(c.processed == c.submitted && delivered == keys.size());
+  });
+  auto get = h.bind(ht::op::get,
+                    [&](auto r) { CHECK(r.key == 22 && !r.found && r.index == delivered++); });
+  // Only the optional producer cache allocates on this read.
+  fail_array = true;
+  get(keys);
+  CHECK(!fail_array);
+  h.close();
+  while (t.pending()) {
+    t.progress(0);
+    t.progress(1);
+  }
+  auto s = t.stats();
+  CHECK(s.observations && !s.reconstruction_bytes && !s.avoided);
+}
+
 int main() {
   interrupted_bucket();
   automatic_failure();
   partial_handoff();
   failed_packet();
+  optional_reconstruction();
 }

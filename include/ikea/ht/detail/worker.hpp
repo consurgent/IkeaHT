@@ -66,7 +66,26 @@ class alignas(64) Worker {
       owner.assist(std::max(1u, done));
   }
 
+  [[gnu::noinline]] bool reduce(Command& op, unsigned n, size_t index) noexcept {
+    ReadGroup group;
+    unsigned kept = repetition.select(group, {input.codes, n});
+    if (!kept)
+      return false;
+    if (port) {
+      if (!port->reduce(op, index, n, group, kept, owner))
+        return false;
+    } else {
+      owner.read(group.rows.view(kept));
+      group.finish(op, index, n);
+      if (!scan.op)
+        owner.assist(n);
+    }
+    repetition.avoided += n - kept;
+    return true;
+  }
   void issue(Command& op, unsigned n, size_t index, bool assigned, bool closing = false) noexcept {
+    if (!closing && op.reading && repetition.eligible(n) && reduce(op, n, index))
+      return;
     if (port)
       port->route(op, {input.codes, assigned ? input.values : nullptr, nullptr, n}, index,
                   closing ? nullptr : &owner);
@@ -117,6 +136,7 @@ class alignas(64) Worker {
 
  public:
   Owner owner;
+  Repetition repetition;
   unsigned width;
   std::unique_ptr<Port> port;
   struct Call {

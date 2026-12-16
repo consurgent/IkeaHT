@@ -25,7 +25,8 @@ class Team {
     for (unsigned i = 0; i < count; ++i) {
       incoming.emplace_back(store, per ? capacity : width, freeze ? Stripes{} : Stripes(next, i));
       if (per)
-        incoming.back().port = std::make_unique<Port>(next, capacity, credits, width);
+        incoming.back().port =
+            std::make_unique<Port>(next, capacity, credits, width, budget / count - per);
     }
     if (per)
       for (unsigned dst = 0; dst < count; ++dst)
@@ -115,13 +116,18 @@ class Team {
     auto s = store.stats();
     for (auto& w : workers) {
       s.stalled_workers += bool(w.owner.maintenance_error);
+      s.avoided += w.repetition.avoided;
+      s.observations += w.repetition.observed;
       if (w.port) {
         s.boxes += w.port->sent;
         s.waits += w.port->waits;
+        s.reconstruction_bytes += w.port->workspace();
       }
     }
-    s.transport_bytes = charge * workers.size();
+    s.transport_bytes = charge * workers.size() + s.reconstruction_bytes;
     s.retiring_transport_bytes = old_charge * retiring.size();
+    for (auto& w : retiring)
+      s.retiring_transport_bytes += w.port->workspace();
     s.worker_bytes = sizeof(*this) + sizeof(Worker) * (workers.capacity() + retiring.capacity());
     return s;
   }

@@ -65,7 +65,7 @@ class Owner {
   Word version = 0;
   std::exception_ptr maintenance_error;
   explicit Owner(Store& s, Stripes ranges = {}) : stripes(ranges), store(s) { observe(); }
-  void read(Wave w) {
+  void read(Wave w) noexcept {
     observe();
     if (source)
       read_moving(w);

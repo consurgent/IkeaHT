@@ -55,6 +55,10 @@ struct statistics {
   std::size_t capacity = 0, worker_bytes = 0;
   std::size_t transport_bytes = 0, retiring_transport_bytes = 0;
   std::size_t boxes = 0, waits = 0;
+  /// Within this team, reads saved by grouping and sampling decisions.
+  std::size_t avoided = 0, observations = 0;
+  /// Active reconstruction storage, included in transport_bytes.
+  std::size_t reconstruction_bytes = 0;
   std::size_t key_exceptions = 0, value_exceptions = 0;
   std::size_t source_entries = 0;
   unsigned regions = 0, stalled_workers = 0;

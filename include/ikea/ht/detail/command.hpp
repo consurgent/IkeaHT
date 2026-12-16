@@ -35,7 +35,9 @@ class Operation final : public Command {
   static constexpr bool assigned = !set && (std::is_same_v<Action, op::assign> || fold);
   template <class E, class F>
   Operation(Session& s, E&& e, F&& f)
-      : Command(s), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
+      : Command(s, std::is_same_v<Action, op::read>),
+        edit(std::forward<E>(e)),
+        visitor(std::forward<F>(f)) {}
 
   static constexpr bool traversal = std::is_same_v<Action, op::traverse>;
   void apply(Owner& owner, Wave w, unsigned& done) const override {
@@ -64,20 +66,25 @@ class Operation final : public Command {
     }
   }
 
-  void deliver(Wave w, size_t base, const size_t* positions) noexcept override {
+  void deliver(Wave w, size_t base, const size_t* positions,
+               const uint8_t* from) noexcept override {
     if constexpr (reporting) {
       auto& state = session.status;
       auto mix = session.producer.owner.store.mix;
       state.delivered += w.size;
       for (unsigned i = 0; i < w.size; ++i) {
         try {
-          auto key = object<K>(mix.key(w.codes[i]));
+          auto j = i;
+          if constexpr (std::is_same_v<Action, op::read>)
+            if (from)
+              j = from[i];
+          auto key = object<K>(mix.key(w.codes[j]));
           auto index = traversal ? base : positions ? positions[i] : base + i;
           if constexpr (set)
-            std::invoke(visitor, result<K>{index, key, bool(w.found[i])});
+            std::invoke(visitor, result<K>{index, key, bool(w.found[j])});
           else
             std::invoke(visitor,
-                        result<K, V>{index, key, bool(w.found[i]), object<V>(w.values[i])});
+                        result<K, V>{index, key, bool(w.found[j]), object<V>(w.values[j])});
         } catch (...) {
           if (!state.callback_error)
             state.callback_error = std::current_exception();
