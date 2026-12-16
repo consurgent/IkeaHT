@@ -158,6 +158,10 @@ class Generation {
   size_t front_bytes() const {
     return layout.groups() * sizeof(Ctrl) + slot_bytes() + sizeof(Region) * layout.regions;
   }
+  bool prepare_ctrl(unsigned first, unsigned count) noexcept {
+    size_t bytes = layout.buckets * sizeof(Ctrl);
+    return ctrl.prepare_write(first * bytes, count * bytes);
+  }
   Overflow& overflow(Word code) const { return ranges[layout.region(code)].back; }
   Region& range(unsigned region) const { return ranges[region]; }
   const Overflow& at(unsigned region) const { return ranges[region].back; }

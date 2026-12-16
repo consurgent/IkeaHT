@@ -84,7 +84,10 @@ void pages() {
   constexpr auto n = Pages<byte>::quantum * 8;
   Pages<byte> memory(n);
   CHECK(memory[0] == byte{0} && memory[n - 1] == byte{0});
+  CHECK(!memory.prepare_write(1, n - 2));
   std::fill_n(memory.data(), n, byte{7});
+  memory.prepare_write(n / 4, n / 2);
+  CHECK(std::all_of(memory.data(), memory.data() + n, [](byte b) { return b == byte{7}; }));
   size_t cursor = 19;
   while (cursor < n - 400) {
     auto after = memory.discard(cursor, n - 400, true);

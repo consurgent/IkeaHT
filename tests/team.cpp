@@ -42,10 +42,15 @@ void settle(T& t) {
   }
 }
 
-void clients(unsigned n, unsigned rows, unsigned probes, unsigned count) {
+void clients(unsigned n, unsigned rows, unsigned probes, unsigned count, unsigned reserve = 0) {
   using namespace ht::detail;
-  T t({.seed = 3814, .probe_width = probes, .workers = n, .box_capacity = rows, .credits = 2});
-  auto placement = Assignment{n, std::bit_ceil(n)};
+  T t({.initial_capacity = reserve,
+       .seed = 3814,
+       .probe_width = probes,
+       .workers = n,
+       .box_capacity = rows,
+       .credits = 2});
+  auto placement = Assignment{n, Layout::reserve(reserve, n).regions};
   auto mix = Permutation(3814);
   std::vector<unsigned> keys(count);
   std::iota(keys.begin(), keys.end(), 1u);
@@ -229,4 +234,6 @@ int main() {
   clients(2, 1, 1, 1117);
   clients(3, 17, 5, 220157);
   clients(4, 73, 256, 141971);
+  // Half step, two first-touch turns per owner and unequal stripe lengths.
+  clients(3, 128, 64, 18383, 450000);
 }

@@ -11,6 +11,7 @@ class Owner {
   Generation* active = nullptr;
   Generation* source = nullptr;
   unsigned region = 0;
+  unsigned cold_regions = 0;
   Reader reader;
   Writer writer;
   Stripes stripes;
@@ -22,7 +23,20 @@ class Owner {
     ++version;
     active = g;
     source = g->source.get();
+    if (source)
+      cold_regions = 0;
     region = stripes.first;
+  }
+
+  // A probe of virgin ctrl can fault once for the zero page and again
+  // to make it writable. Cover the initial stripe in short contiguous
+  // runs. Growth must commit pages only as old storage is released.
+  void prepare_reservation() noexcept {
+    auto n = std::min(cold_regions, 4u);
+    if (active->prepare_ctrl(stripes.last - cold_regions, n))
+      cold_regions -= n;
+    else
+      cold_regions = 0;
   }
 
   // Group by authority so the ordinary read loop still overlaps
@@ -64,7 +78,13 @@ class Owner {
   Store& store;
   Word version = 0;
   std::exception_ptr maintenance_error;
-  explicit Owner(Store& s, Stripes ranges = {}) : stripes(ranges), store(s) { observe(); }
+  explicit Owner(Store& s, Stripes ranges = {}) : stripes(ranges), store(s) {
+    observe();
+    // Only a team installed before publication owns a fresh reservation.
+    unsigned assigned = stripes.last - stripes.first;
+    if (!active && assigned < stripes.period)
+      cold_regions = assigned;
+  }
   void read(Wave w) noexcept {
     observe();
     if (source)
@@ -80,6 +100,8 @@ class Owner {
     if (!active)
       store.start(w, assigned);
     observe();
+    if (cold_regions && w.size >= Layout::lanes) [[unlikely]]
+      prepare_reservation();
     ++version;
     if (source) {
       if constexpr (std::is_same_v<Edit, AssignmentEdit> || std::is_same_v<Edit, Erasure>)

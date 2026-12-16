@@ -60,6 +60,21 @@ class Pages {
   T* data() const noexcept { return first; }
   T& operator[](size_t i) const noexcept { return first[i]; }
 
+  // Populate only whole pages belonging to this owner. An unsupported
+  // hint, even after partial success, leaves ordinary faults in charge.
+  bool prepare_write(size_t offset, size_t length) noexcept {
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE) && defined(MAP_ANONYMOUS)
+    assert(offset <= bytes && length <= bytes - offset);
+    static const size_t page = size_t(sysconf(_SC_PAGESIZE));
+    if (mapped() && std::has_single_bit(page) && (offset | length) % page == 0)
+      return madvise(reinterpret_cast<byte*>(first) + offset, length, MADV_POPULATE_WRITE) == 0;
+#else
+    (void)offset;
+    (void)length;
+#endif
+    return false;
+  }
+
   // Consume up to one chunk of dead bytes in [cursor,end). Leave both
   // shared edge pages intact. The cursor always stops at a page boundary
   // unless the entire range is finished.
@@ -81,6 +96,7 @@ class Pages {
       }
     }
 #else
+    (void)cursor;
     (void)finish;
 #endif
     return end;
