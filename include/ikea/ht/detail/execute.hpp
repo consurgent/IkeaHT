@@ -71,13 +71,24 @@ struct Cursor {
   }
 };
 
+// Issue each column contiguously. Inspection consumes a bucket once
+// and reuses its address for the selected slot. Readers also replace
+// the quotient with the exact suffix to verify.
 struct Probes {
-  Probe rows[wave_limit];
+  Ctrl* ctrl[wave_limit];
+  byte* address[wave_limit];
+  Word quotient[wave_limit];
+  void place(unsigned i, Probe p) {
+    ctrl[i] = p.ctrl;
+    address[i] = p.slots;
+    quotient[i] = p.q;
+  }
+  Probe bucket(unsigned i) const { return {ctrl[i], address[i], quotient[i]}; }
   void issue(const Generation& g, Wave w) {
     for (unsigned i = 0; i < w.size; ++i)
-      rows[i] = g.probe(w.codes[i]);
+      place(i, g.probe(w.codes[i]));
     for (unsigned i = 0; i < w.size; ++i)
-      prefetch(rows[i].ctrl);
+      prefetch(ctrl[i]);
   }
   static void issue_slot(const Packing& fmt, const byte* slot) {
     prefetch(slot);
@@ -106,7 +117,7 @@ class Reader {
       std::fill_n(w.values, w.size, 0);
       std::fill_n(w.found, w.size, 0);
       for (unsigned i = 0; i < w.size; ++i) {
-        const auto& p = probes.rows[i];
+        auto p = probes.bucket(i);
         auto any = p.hits() | unsigned(p.maybe());
         if (predicted == Use::selective) {
           active[selected] = uint8_t(i);
@@ -115,24 +126,26 @@ class Reader {
           active[selected++] = uint8_t(i);
       }
     }
+    // Both widened loads fit here. A miss can use the same local
+    // line every time, without fetching an unrelated packed slot.
+    alignas(64) byte blank[16]{};
     auto predict = [&](unsigned i) {
-      auto& p = probes.rows[i];
+      auto p = probes.bucket(i);
       auto m = p.hits();
       unsigned spill = p.maybe();
       if (dense)
         selected += (m | spill) != 0;
       if ((m & (m - 1)) | spill) [[unlikely]]
         correction[deferred++] = uint8_t(i);
-      // A missed prediction selects a safe dummy lane. Bit 63
-      // cannot occur in a true suffix.
-      p.slots = p.slot(std::countr_zero(m) & 31, fmt);
-      p.q = p.suffix() | (Word(!m) << 63);
-      Probes::issue_slot(fmt, p.slots);
+      // Bit 63 cannot occur in a true suffix.
+      probes.address[i] = m ? p.slot(std::countr_zero(m), fmt) : blank;
+      probes.quotient[i] = p.suffix() | (Word(!m) << 63);
+      Probes::issue_slot(fmt, probes.address[i]);
     };
     auto resolve = [&](unsigned i) {
-      const auto& p = probes.rows[i];
-      bool ok = fmt.suffix(p.slots) == p.q;
-      auto v = fmt.read(p.slots);
+      auto* slot = probes.address[i];
+      bool ok = fmt.suffix(slot) == probes.quotient[i];
+      auto v = fmt.read(slot);
       w.answer(i, {ok ? v : 0, ok});
     };
     if (dense) {
@@ -182,7 +195,13 @@ struct UserEdit {
 // Address prediction is separate from ordered commit. No function is
 // invoked and no membership is assumed before its place in the stream.
 class Writer {
-  bool expect_hits = false;
+  // Count only completed edits. On either return path, publish once
+  // to the caller that owns the wave and any prefix of its replies.
+  struct Committed {
+    unsigned& done;
+    unsigned count = 0;
+    ~Committed() { done = count; }
+  };
 
   // Ambiguous locations and unexpected membership use the same exact
   // operation. A modifier runs once, even if publishing its result fails.
@@ -228,10 +247,10 @@ class Writer {
     if constexpr (moving) {
       for (unsigned i = 0; i < w.size; ++i) {
         roles[i] = source->location(w.codes[i]);
-        probes.rows[i] = changes[from(i)].generation.probe(w.codes[i]);
+        probes.place(i, changes[from(i)].generation.probe(w.codes[i]));
       }
       for (unsigned i = 0; i < w.size; ++i)
-        prefetch(probes.rows[i].ctrl);
+        prefetch(probes.ctrl[i]);
     } else
       probes.issue(active, w);
     const auto fmt = active.packing;
@@ -239,68 +258,65 @@ class Writer {
     auto format = [&](unsigned i) -> const Packing& {
       return repack && from(i) ? source->packing : fmt;
     };
-    const bool replacing = expect_hits;
+    // A match is the best address to warm. Otherwise choose a
+    // vacancy. If neither exists, lane zero is safe to speculate on.
     uint8_t predicted[wave_limit];
-    // Warm the address that will most often be written. A prediction
-    // of absence is never sufficient evidence to insert.
     for (unsigned i = 0; i < w.size; ++i) {
-      auto p = probes.rows[i];
-      auto m = replacing ? p.hits() : p.ctrl->vacant();
-      auto lane = std::countr_zero(m) & 31;
+      auto p = probes.bucket(i);
+      auto match = p.hits();
+      auto vacant = p.ctrl->vacant();
+      auto lane = std::countr_zero(match ? match : vacant) & 31;
       predicted[i] = uint8_t(lane);
       auto& layout = format(i);
       auto* slot = p.slot(lane, layout);
+      probes.address[i] = slot;
       prefetch_write(slot);
       prefetch_write(slot + layout.stride);
     }
-    unsigned present = 0;
-    for (unsigned i = 0; i < w.size; ++i) {
-      auto p = probes.rows[i];
+
+    Committed prefix{done};
+    for (auto& i = prefix.count; i < w.size; ++i) {
       auto lane = predicted[i];
       auto& fmt = format(i);
       auto& here = changes[from(i)];
-      auto& count = here.net;
       auto& g = here.generation;
-      auto* slot = p.slot(lane, fmt);
-      done = i;
+      auto& ctrl = *probes.ctrl[i];
+      auto* slot = probes.address[i];
+      auto q = probes.quotient[i];
+      auto suffix = q >> Layout::fp_bits;
       Answer before;
       if (moving && roles[i] == Location::crossing) [[unlikely]]
         before = exact(here, &changes[1], w, i, edit);
-      else if (replacing &&
-               (unsigned(p.ctrl->matches(lane, p.q)) & (fmt.suffix(slot) == p.suffix()))) {
+      else if (unsigned(ctrl.matches(lane, q)) & (fmt.suffix(slot) == suffix)) {
         before = {fmt.read(slot), true};
         auto after = edit(i, before);
         if (after.found && fmt.value.fits(after.value)) [[likely]]
           fmt.update(slot, after.value);
         else if (after.found)
-          g.write(p, w.codes[i], {lane}, after.value, work);
+          g.write(g.probe(w.codes[i]), w.codes[i], {lane}, after.value, work);
         else {
-          p.ctrl->erase(lane);
-          --count;
+          ctrl.erase(lane);
+          --here.net;
         }
-      } else if (!(p.hits() | unsigned(p.maybe()))) {
+      } else if (!(ctrl.matches(q) | unsigned(ctrl.maybe(q)))) {
+        // Absence is established now. A preceding edit may still have
+        // claimed the selected lane, even for an unrelated key.
         auto after = edit(i, {});
         if (after.found) {
-          auto free = p.ctrl->vacant();
-          if (unsigned(free != 0) & fmt.key.fits(p.suffix()) & fmt.value.fits(after.value))
+          if (unsigned(!ctrl.occupied(lane)) & fmt.key.fits(suffix) & fmt.value.fits(after.value))
               [[likely]] {
-            auto j = std::countr_zero(free);
-            fmt.write(p.slot(j, fmt), p.suffix(), after.value);
-            p.ctrl->publish(j, p.q);
+            fmt.write(slot, suffix, after.value);
+            ctrl.publish(lane, q);
           } else
-            g.write(p, w.codes[i], {}, after.value, work);
-          ++count;
+            g.write(g.probe(w.codes[i]), w.codes[i], {}, after.value, work);
+          ++here.net;
         }
       } else {
         before = exact(here, nullptr, w, i, edit);
       }
-      present += before.found;
       if constexpr (report)
         w.answer(i, before);
     }
-    done = w.size;
-    if (w.size >= 32)
-      expect_hits = present * 4 >= w.size;
   }
 };
 }  // namespace ikea::ht::detail

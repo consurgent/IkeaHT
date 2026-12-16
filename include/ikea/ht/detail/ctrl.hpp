@@ -30,6 +30,36 @@ struct alignas(64) Ctrl {
     };
     auto halves = _mm256_packs_epi16(part(0), part(16));
     return unsigned(_mm256_movemask_epi8(_mm256_permute4x64_epi64(halves, 0xd8)));
+#elif defined(__SSE2__)
+    auto part = [&](unsigned i) {
+      auto x = _mm_load_si128(reinterpret_cast<const __m128i*>(lanes + i));
+      return _mm_cmpeq_epi16(_mm_and_si128(x, _mm_set1_epi16(mask)), _mm_set1_epi16(value));
+    };
+    // True lanes are -1. Signed narrowing preserves their sign bits.
+    auto half = [&](unsigned i) {
+      return unsigned(_mm_movemask_epi8(_mm_packs_epi16(part(i), part(i + 8))));
+    };
+    return half(0) | (half(16) << 16);
+#elif defined(__ARM_NEON)
+    // Give each match one bit of weight within its group of eight.
+    // The pairwise sums pack four independent bytes without carries.
+    auto part = [&](unsigned i) {
+      auto x = vandq_u16(vld1q_u16(lanes + i), vdupq_n_u16(mask));
+      auto matches = vmovn_u16(vceqq_u16(x, vdupq_n_u16(value)));
+      return vand_u8(matches, vcreate_u8(0x8040201008040201ull));
+    };
+    auto lo = vpadd_u8(part(0), part(8)), hi = vpadd_u8(part(16), part(24));
+    auto pairs = vpadd_u8(lo, hi);
+    return vget_lane_u32(vreinterpret_u32_u8(vpadd_u8(pairs, pairs)), 0);
+#elif defined(__wasm_simd128__)
+    auto part = [&](unsigned i) {
+      auto x = wasm_v128_and(wasm_v128_load(lanes + i), wasm_i16x8_splat(mask));
+      return wasm_i16x8_eq(x, wasm_i16x8_splat(value));
+    };
+    auto half = [&](unsigned i) {
+      return unsigned(wasm_i8x16_bitmask(wasm_i8x16_narrow_i16x8(part(i), part(i + 8))));
+    };
+    return half(0) | (half(16) << 16);
 #else
     unsigned result = 0;
     for (unsigned i = 0; i < 32; ++i)
@@ -43,6 +73,7 @@ struct alignas(64) Ctrl {
     return (lanes[lane] & (summary - 1)) == (live | fp(q));
   }
   unsigned vacant() const { return equal<live>(0); }
+  bool occupied(unsigned lane) const { return lanes[lane] & live; }
   // Each summary bit belongs to the entire bucket, independent of lane occupancy.
   // Up to three low fingerprint bits can also be address bits. In
   // that case q & 31 would select just four bits within the bucket.

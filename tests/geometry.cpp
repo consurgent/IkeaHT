@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <array>
-#include <ikea/ht/detail/storage.hpp>
+#include <ikea/ht/detail/execute.hpp>
 #include <iostream>
 #include <random>
 
@@ -61,6 +61,30 @@ void packing() {
     }
 }
 
+// Every mask bit denotes the same lane on all instruction sets. A
+// summary bit is independent of both membership and the fingerprint.
+void lane_masks() {
+  std::mt19937_64 random(1427);
+  for (unsigned round = 0; round < 8192; ++round) {
+    Ctrl c{};
+    Word q = random();
+    unsigned live = unsigned(random()), hits = live & unsigned(random());
+    if (round < 32)
+      live = hits = 1u << round;
+    for (unsigned i = 0; i < 32; ++i) {
+      auto bit = 1u << i;
+      c.lanes[i] = uint16_t(random() & Ctrl::summary);
+      if (live & bit)
+        c.publish(i, hits & bit ? q : q ^ 1);
+    }
+    CHECK(c.matches(q) == hits && c.vacant() == ~live);
+    for (unsigned i = 0; i < 32; ++i) {
+      CHECK(c.occupied(i) == bool(live & (1u << i)));
+      CHECK(c.matches(i, q) == bool(hits & (1u << i)));
+    }
+  }
+}
+
 void collision() {
   for (bool half : {false, true}) {
     Layout layout(4, half);
@@ -93,9 +117,50 @@ void collision() {
     CHECK(!g.lookup(code(600)).found);
   }
 }
+
+// All addresses in an edit wave can be chosen before any edits take
+// effect. Force a contested vacancy, a false fingerprint, a deletion
+// and a move to overflow before the next use of the same key.
+void ordered_edits() {
+  for (bool half : {false, true}) {
+    Layout layout(1, half);
+    auto field = Field::pack({0, 127});
+    Generation g(layout, {field, field}, 7);
+    auto key = [&](unsigned fp, Word suffix) {
+      return layout.mask | ((fp | (suffix << Layout::fp_bits)) << layout.shift);
+    };
+    const Word a = key(3, 1), b = key(6, 2), c = key(3, 3);
+    CHECK(layout.bucket(a) == layout.bucket(b) && layout.bucket(b) == layout.bucket(c));
+    Writer writer;
+    auto run = [&](const auto& codes, const auto& edits, const auto& prior) {
+      Scratch data;
+      unsigned n = unsigned(codes.size()), calls = 0, done = 0;
+      std::copy(codes.begin(), codes.end(), data.codes);
+      writer.write<true, false>(g, nullptr, data.view(n), done,
+                                [&](unsigned i, Answer before) noexcept {
+                                  CHECK(i == calls && before.value == prior[i]);
+                                  CHECK(before.found == (prior[i] != 0));
+                                  ++calls;
+                                  return Answer{edits[i], edits[i] != 0};
+                                });
+      CHECK(calls == n && done == n);
+      for (unsigned i = 0; i < n; ++i) {
+        CHECK(data.values[i] == prior[i]);
+        CHECK(data.found[i] == (prior[i] != 0));
+      }
+    };
+    run(std::array{a, b, c, b}, std::array{11u, 12u, 13u, 14u}, std::array{0u, 0u, 0u, 12u});
+    run(std::array{a, c, a, b, b, c}, std::array{0u, 18u, 21u, 1000u, 23u, 0u},
+        std::array{11u, 13u, 0u, 14u, 1000u, 18u});
+    CHECK(g.population == 2 && g.lookup(a).value == 21 && g.lookup(b).value == 23);
+    CHECK(!g.lookup(c).found);
+  }
+}
 int main() {
   inverse();
   packing();
+  lane_masks();
   collision();
+  ordered_edits();
   std::cout << "geometry passed: inverse, global buckets, packed boundaries and exact collisions\n";
 }
