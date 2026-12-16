@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <bit>
+
 #include "layout.hpp"
+#include "word.hpp"
 #if defined(__SSE2__)
 #include <immintrin.h>
 #elif defined(__ARM_NEON)
@@ -74,6 +77,32 @@ struct alignas(64) Ctrl {
   }
   unsigned vacant() const { return equal<live>(0); }
   bool occupied(unsigned lane) const { return lanes[lane] & live; }
+
+  // Speculate on the first match, else the first vacancy. A full
+  // bucket without a match uses lane zero. Commit must recheck it.
+  unsigned preferred(Word q) const {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    // The top bits rank a match (01), vacancy (10) and mismatch (11).
+    // A vacant lane always differs from the live target. Use its index
+    // to break ties and reduce once instead of extracting two bitmaps.
+    const auto target = vdupq_n_u16(live | fp(q));
+    const uint16x8_t offsets{0, 1, 2, 3, 4, 5, 6, 7};
+    auto rank = [&](unsigned i) {
+      auto x = vld1q_u16(lanes + i);
+      auto different = vtstq_u16(veorq_u16(x, target), vdupq_n_u16(summary - 1));
+      auto indices = vaddq_u16(offsets, vdupq_n_u16(i));
+      auto indexed = vbslq_u16(vdupq_n_u16(live), x, indices);
+      return vsliq_n_u16(indexed, different, 15);
+    };
+    auto lo = vminq_u16(rank(0), rank(8));
+    auto hi = vminq_u16(rank(16), rank(24));
+    return vminvq_u16(vminq_u16(lo, hi)) & 31;
+#else
+    auto hit = matches(q), empty = vacant();
+    return std::countr_zero(hit ? hit : empty) & 31;
+#endif
+  }
+
   // Each summary bit belongs to the entire bucket, independent of lane occupancy.
   // Up to three low fingerprint bits can also be address bits. In
   // that case q & 31 would select just four bits within the bucket.
@@ -84,20 +113,4 @@ struct alignas(64) Ctrl {
   void erase(unsigned i) { lanes[i] &= summary; }
 };
 static_assert(sizeof(Ctrl) == 64);
-
-struct BackCtrl {
-  uint8_t tags[15], continued;
-  unsigned equal(uint8_t tag) const {
-#if defined(__SSE2__)
-    auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(this));
-    return unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_set1_epi8(char(tag))))) & 0x7fff;
-#else
-    unsigned result = 0;
-    for (unsigned i = 0; i < 15; ++i)
-      result |= unsigned(tags[i] == tag) << i;
-    return result;
-#endif
-  }
-};
-static_assert(sizeof(BackCtrl) == 16);
 }  // namespace ikea::ht::detail

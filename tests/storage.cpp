@@ -52,14 +52,14 @@ void population() {
   add(~Word{});
   for (unsigned i = 0; i < 20000; ++i)
     values.change(f, ~Word(i), ~Word(i + 1));
-  CHECK(values.exceptions() == 1 && values.choose(f, 1024).bytes == 1);
+  CHECK(values.outliers() == 1 && values.choose(f, 1024).bytes == 1);
   for (unsigned i = 0; i < 300; ++i)
     add(i + 300);
-  CHECK(values.exceptions() == 301 && values.choose(f, 1024).bytes == 2);
+  CHECK(values.outliers() == 301 && values.choose(f, 1024).bytes == 2);
   for (unsigned i = 0; i < 300; ++i)
     drop(i + 300);
   drop(~Word(20000));
-  CHECK(!values.exceptions() && !values.crowded(256));
+  CHECK(!values.outliers() && !values.crowded(256));
   Census offset;
   for (unsigned i = 0; i < 1024; ++i)
     offset.change(f, 0, (Word{7} << 56) + i % 128);

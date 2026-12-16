@@ -2,55 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <atomic>
+#include <bit>
+#include <cassert>
+#include <limits>
 #include <memory>
-#include <span>
+#include <new>
 
 #include "census.hpp"
+#include "control.hpp"
+#include "layout.hpp"
 #include "overflow.hpp"
+#include "packing.hpp"
 #include "pages.hpp"
 #include "transfer.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
-using Words = std::span<const Word>;
-
-struct Answer {
-  Word value = 0;
-  bool found = false;
-};
-
-// Only the initial field choice depends on the sample. Every subsequent
-// request must be representable, including the excluded extremes.
-inline Range sample(Words x) {
-  Range outer, inner;
-  for (auto v : x) {
-    inner.lo = std::min(inner.lo, std::max(v, outer.lo));
-    inner.hi = std::max(inner.hi, std::min(v, outer.hi));
-    outer.add(v);
-  }
-  return x.size() >= 64 ? inner : outer;
-}
-inline Packing estimate(Layout layout, Words codes, Words values, bool map) {
-  auto r = sample(codes);
-  auto shift = layout.shift + Layout::fp_bits;
-  Field suffix = Field::pack({r.lo >> shift, r.hi >> shift});
-  return {suffix, Field::pack(sample(values), map ? 1 : 0)};
-}
-
-inline void prefetch(const void* p) {
-#if defined(__GNUC__) || defined(__clang__)
-  __builtin_prefetch(p);
-#else
-  (void)p;
-#endif
-}
-inline void prefetch_write(const void* p) {
-#if defined(__GNUC__) || defined(__clang__)
-  __builtin_prefetch(p, 1);
-#else
-  (void)p;
-#endif
-}
-
 struct Probe {
   Ctrl* ctrl;
   byte* slots;

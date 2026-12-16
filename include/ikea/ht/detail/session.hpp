@@ -2,15 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <atomic>
+#include <exception>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 #include "../types.hpp"
-#include "owner.hpp"
+#include "wave.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
+class Owner;
 class Worker;
 struct Session;
 // The binding fixes the reply shape for its entire lifetime. A receipt

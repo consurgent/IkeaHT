@@ -2,9 +2,63 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <bit>
+#include <type_traits>
+#include <utility>
+
+#include "execute.hpp"
+#include "generation.hpp"
+#include "layout.hpp"
+#include "overflow.hpp"
 #include "store.hpp"
+#include "wave.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
+enum class Fragment : uint8_t { more, last, interrupted };
+
+// Indices survive a yield. The owner checks the version before
+// resuming. Limit both rows and empty ctrl inspected per turn.
+struct Cursor {
+  Word version = 0;
+  unsigned region = 0;
+  size_t group = 0;
+  unsigned lane = 0;
+  bool second = false;
+  bool read(const Generation& g, Stripes owned, Wave& out, unsigned limit) {
+    auto buckets = g.layout.buckets;
+    region = std::max(region, owned.first);
+    unsigned groups = 64;
+    while (region < g.layout.regions && groups--) {
+      auto& back = g.at(region);
+      group = std::max(group, size_t(g.range(region).prefix));
+      if (group >= buckets + back.group_count()) {
+        group = 0;
+        region = owned.next(region);
+        continue;
+      }
+      bool front = group < buckets;
+      unsigned bucket = region * buckets + unsigned(group);
+      unsigned mask = front ? g.occupied(bucket) : back.occupied(group - buckets);
+      mask &= ~0u << lane;
+      for (; mask; mask &= mask - 1) {
+        lane = unsigned(std::countr_zero(mask));
+        if (out.size == limit)
+          return false;
+        out.append(front ? g.decode(region, bucket, lane)
+                         : *back.entry(group - buckets, lane).record);
+      }
+      lane = 0;
+      if (++group == buckets + back.group_count()) {
+        group = 0;
+        region = owned.next(region);
+      }
+    }
+    return region >= g.layout.regions;
+  }
+};
+
 // Exclusive executor for the stripes assigned to this mutable worker.
 // After freeze each executor has direct read authority over all stripes.
 class Owner {
@@ -129,7 +183,7 @@ class Owner {
   template <bool report, class Edit>
   void write(Wave w, bool assigned, unsigned& done, Edit edit) {
     if (!active)
-      store.start(w, assigned);
+      store.start({w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{});
     observe();
     if (cold_regions && w.size >= Layout::lanes) [[unlikely]]
       prepare_reservation();

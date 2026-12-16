@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 
-#include "layout.hpp"
+#include "packing.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
 // Widen to a nested interval. Preserve aligned prefixes when possible.
@@ -45,7 +48,7 @@ class Census {
   }
 
  public:
-  size_t exceptions() const noexcept { return count.load(relaxed); }
+  size_t outliers() const noexcept { return count.load(relaxed); }
   void change(Field f, Word before, Word after) noexcept {
     unsigned from = width(f, before), to = width(f, after);
     if (to)
@@ -61,9 +64,9 @@ class Census {
     if (!to)
       count.fetch_sub(1, relaxed);
   }
-  bool crowded(size_t n) const noexcept { return exceptions() > std::max<size_t>(64, n / 24); }
+  bool crowded(size_t n) const noexcept { return outliers() > std::max<size_t>(64, n / 24); }
   Field choose(Field f, size_t n, unsigned minimum = 0) const {
-    size_t live = exceptions(), allowance = std::max<size_t>(64, n / 24);
+    size_t live = outliers(), allowance = std::max<size_t>(64, n / 24);
     if (live <= allowance)
       return f;
     size_t left = live;

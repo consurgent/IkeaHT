@@ -26,7 +26,7 @@ int main() {
   for (auto k : keys)
     values[k - 1] = k % 997 == 0 ? ~0u : k * 3;
   ht::table<unsigned, unsigned> t({.initial_capacity = size, .seed = 184408});
-  rejects([&] { t.freeze(0); });
+  rejects([&] { (void)t.freeze(0); });
   rejects([&] { t.prepare(1, [](ht::completion) noexcept {}); });
   CHECK(!t.pending() && !t.frozen() && t.workers() == 1);
   auto h = t.prepare([](ht::completion c) noexcept { CHECK(c && c.submitted == size); });

@@ -2,7 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cassert>
+#include <exception>
+#include <memory>
+#include <stdexcept>
+
+#include "layout.hpp"
+#include "owner.hpp"
 #include "reduction.hpp"
+#include "session.hpp"
+#include "wave.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
 // A lane has exactly one producer and one owner. Only the signal is
@@ -168,7 +181,9 @@ class Port {
     return false;
   }
 
-  Box& claim(Sender& lane, Command& cmd, Owner* owner) noexcept {
+  // Charge the credit wait and two-way service loop once per box.
+  // Inlining them into the routing loop can displace the common append.
+  [[gnu::noinline]] Box& claim(Sender& lane, Command& cmd, Owner* owner) noexcept {
     auto& b = lane.slots[lane.write];
     if (lane.claimed == depth) {
       assert(owner);

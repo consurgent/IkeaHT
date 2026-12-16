@@ -2,6 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <exception>
+#include <functional>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+#include "../types.hpp"
+#include "execute.hpp"
+#include "owner.hpp"
+#include "session.hpp"
+#include "wave.hpp"
+#include "word.hpp"
 #include "worker.hpp"
 
 namespace ikea::ht::detail {
@@ -33,23 +47,25 @@ struct Registration {
 
 struct Silent {};
 template <class V, class Action>
-inline constexpr bool has_operand =
-    !std::is_void_v<V> && (std::is_same_v<Action, op::assign> || std::is_same_v<Action, op::fold>);
+inline constexpr bool has_operand = !std::is_void_v<V> && (std::is_same_v<Action, op::set_t> ||
+                                                           std::is_same_v<Action, op::combine_t>);
 
 template <class K, class V, class Action, class Edit, class Result>
 class Operation final : public Command {
   [[no_unique_address]] Edit edit;
   [[no_unique_address]] Result visitor;
   static constexpr Reply response() {
-    if constexpr (std::is_same_v<Action, op::traverse>)
+    if constexpr (std::is_same_v<Action, op::scan_t>)
       return Reply::scan;
-    if constexpr (std::is_same_v<Action, op::read>)
+    if constexpr (std::is_same_v<Action, op::get_t>)
       return Reply::lookup;
     return std::is_same_v<Result, Silent> ? Reply::receipt : Reply::previous;
   }
   static constexpr bool reporting = response() != Reply::receipt;
+  static_assert(!reporting || std::is_invocable_v<Result&, result<K, V>>,
+                "a result visitor must accept ikea::ht::result<Key, Value>");
   static constexpr bool set = std::is_void_v<V>;
-  static constexpr bool fold = std::is_same_v<Action, op::fold>;
+  static constexpr bool fold = std::is_same_v<Action, op::combine_t>;
 
   template <class... Args>
   Answer update(K key, Answer before, Args... args) const noexcept {
@@ -81,12 +97,12 @@ class Operation final : public Command {
   void apply(Owner& owner, Wave w, unsigned& done) const override {
     if constexpr (traversal) {
       std::terminate();
-    } else if constexpr (std::is_same_v<Action, op::read>) {
+    } else if constexpr (std::is_same_v<Action, op::get_t>) {
       owner.read(w);
       done = w.size;
-    } else if constexpr (std::is_same_v<Action, op::assign>) {
+    } else if constexpr (std::is_same_v<Action, op::set_t>) {
       owner.write<reporting>(w, assigned, done, AssignmentEdit{set ? nullptr : w.values});
-    } else if constexpr (std::is_same_v<Action, op::remove>) {
+    } else if constexpr (std::is_same_v<Action, op::erase_t>) {
       owner.write<reporting>(w, false, done, Erasure{});
     } else {
       auto change = [&](unsigned i, Answer previous) noexcept -> Answer {
@@ -111,7 +127,7 @@ class Operation final : public Command {
       for (unsigned i = 0; i < w.size; ++i) {
         try {
           auto j = i;
-          if constexpr (std::is_same_v<Action, op::read>)
+          if constexpr (std::is_same_v<Action, op::get_t>)
             if (from)
               j = from[i];
           auto key = object<K>(mix.key(w.codes[j]));
@@ -137,7 +153,7 @@ template <class K, class Value, class Action>
 class Binding {
   using V = std::conditional_t<std::is_void_v<Value>, byte, Value>;
   static constexpr bool assigned = has_operand<Value, Action>;
-  static constexpr bool traversal = std::is_same_v<Action, op::traverse>;
+  static constexpr bool traversal = std::is_same_v<Action, op::scan_t>;
   std::shared_ptr<Session> token;
   Command* op;
   size_t issue(std::span<const K> keys, std::span<const V> values) const {

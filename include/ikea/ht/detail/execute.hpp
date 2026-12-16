@@ -2,77 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "storage.hpp"
+#include <algorithm>
+#include <bit>
+
+#include "control.hpp"
+#include "generation.hpp"
+#include "layout.hpp"
+#include "overflow.hpp"
+#include "packing.hpp"
+#include "wave.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
-// Box columns and private columns present the same view to an executor.
-// On return the operand column holds any requested answers. A scan
-// fills all three columns from scratch.
-struct Wave {
-  Word* codes;
-  Word* values;
-  uint8_t* found;
-  unsigned size;
-  void answer(unsigned i, Answer a) const {
-    values[i] = a.value;
-    found[i] = a.found;
-  }
-  void append(Record r) {
-    codes[size] = r.code;
-    answer(size++, {r.value, true});
-  }
-};
-
-template <unsigned capacity>
-struct Columns {
-  Word codes[capacity], values[capacity];
-  uint8_t found[capacity];
-  Wave view(unsigned n) { return {codes, values, found, n}; }
-};
-using Scratch = Columns<wave_limit>;
-
-enum class Fragment : uint8_t { more, last, interrupted };
-
-// Indices survive a yield. The owner checks the version before
-// resuming. Limit both rows and empty ctrl inspected per turn.
-struct Cursor {
-  Word version = 0;
-  unsigned region = 0;
-  size_t group = 0;
-  unsigned lane = 0;
-  bool second = false;
-  bool read(const Generation& g, Stripes owned, Wave& out, unsigned limit) {
-    auto buckets = g.layout.buckets;
-    region = std::max(region, owned.first);
-    unsigned groups = 64;
-    while (region < g.layout.regions && groups--) {
-      auto& back = g.at(region);
-      group = std::max(group, size_t(g.range(region).prefix));
-      if (group >= buckets + back.group_count()) {
-        group = 0;
-        region = owned.next(region);
-        continue;
-      }
-      bool front = group < buckets;
-      unsigned bucket = region * buckets + unsigned(group);
-      unsigned mask = front ? g.occupied(bucket) : back.occupied(group - buckets);
-      mask &= ~0u << lane;
-      for (; mask; mask &= mask - 1) {
-        lane = unsigned(std::countr_zero(mask));
-        if (out.size == limit)
-          return false;
-        out.append(front ? g.decode(region, bucket, lane)
-                         : *back.entry(group - buckets, lane).record);
-      }
-      lane = 0;
-      if (++group == buckets + back.group_count()) {
-        group = 0;
-        region = owned.next(region);
-      }
-    }
-    return region >= g.layout.regions;
-  }
-};
+inline void prefetch(const void* p) {
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_prefetch(p);
+#else
+  (void)p;
+#endif
+}
+inline void prefetch_write(const void* p) {
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_prefetch(p, 1);
+#else
+  (void)p;
+#endif
+}
 
 // Issue each column contiguously. Inspection consumes a bucket once
 // and reuses its address for the selected slot. Readers also replace
@@ -261,14 +216,10 @@ class Writer {
     auto format = [&](unsigned i) -> const Packing& {
       return repack && from(i) ? source->packing : fmt;
     };
-    // A match is the best address to warm. Otherwise choose a
-    // vacancy. If neither exists, lane zero is safe to speculate on.
     uint8_t predicted[wave_limit];
     for (unsigned i = 0; i < w.size; ++i) {
       auto p = probes.bucket(i);
-      auto match = p.hits();
-      auto vacant = p.ctrl->vacant();
-      auto lane = std::countr_zero(match ? match : vacant) & 31;
+      auto lane = p.ctrl->preferred(p.q);
       predicted[i] = uint8_t(lane);
       auto& layout = format(i);
       auto* slot = p.slot(lane, layout);

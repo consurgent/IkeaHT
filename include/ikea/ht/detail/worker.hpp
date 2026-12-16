@@ -2,7 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <utility>
+
+#include "layout.hpp"
+#include "owner.hpp"
+#include "reduction.hpp"
+#include "session.hpp"
+#include "store.hpp"
 #include "transport.hpp"
+#include "wave.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
 // The typed boundary only has to import a contiguous column of

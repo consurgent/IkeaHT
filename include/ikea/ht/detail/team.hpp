@@ -2,8 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 
+#include "../types.hpp"
+#include "layout.hpp"
+#include "overflow.hpp"
+#include "store.hpp"
+#include "transport.hpp"
+#include "wave.hpp"
+#include "word.hpp"
 #include "worker.hpp"
 
 namespace ikea::ht::detail {

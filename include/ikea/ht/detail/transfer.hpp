@@ -2,7 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include "ctrl.hpp"
+#include <bit>
+#include <cstring>  // IWYU pragma: keep  (scalar lane copies)
+#if defined(__BMI2__) || defined(__AVX512BW__)
+#include <immintrin.h>
+#endif
+
+#include "control.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
 // Split a source ctrl by fingerprint residue and by the next region bit.

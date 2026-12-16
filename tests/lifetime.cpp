@@ -255,10 +255,10 @@ void index_limit() {
   session.status.submitted = session.status.processed = limit - 7;
   size_t seen = 0;
   auto visit = [&](auto r) { CHECK(r.index == limit - 7 + seen++); };
-  Operation<unsigned, unsigned, ht::op::read, Silent, decltype(visit)> read(session, Silent{},
-                                                                            visit);
-  Operation<unsigned, unsigned, ht::op::traverse, Silent, decltype(visit)> scan(session, Silent{},
-                                                                                visit);
+  Operation<unsigned, unsigned, ht::op::get_t, Silent, decltype(visit)> read(session, Silent{},
+                                                                             visit);
+  Operation<unsigned, unsigned, ht::op::scan_t, Silent, decltype(visit)> scan(session, Silent{},
+                                                                              visit);
   for (size_t i = 0; i < 6; ++i)
     CHECK(Worker::append<false>(session, &read, i, 0) == limit - 7 + i);
   Word keys[] = {7, 8};

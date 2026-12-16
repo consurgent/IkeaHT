@@ -2,20 +2,35 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <atomic>
+#include <cstddef>
+#include <exception>
 #include <memory>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
-#include "ht/detail/command.hpp"
+#include "ht/detail/binding.hpp"
+#include "ht/detail/layout.hpp"
+#include "ht/detail/session.hpp"
 #include "ht/detail/team.hpp"
+#include "ht/detail/word.hpp"
+#include "ht/detail/worker.hpp"
+#include "ht/types.hpp"  // IWYU pragma: export
 
 namespace ikea::ht {
 template <detail::Payload Key, detail::ValueType Value>
 class table;
 
-/// A sequence of indexed submissions on one producer. Move-only.
-/// Closing ends admission. Results and completion can follow close.
+/// A move-only sequence of submissions driven by one producer. Bind once
+/// and call the returned object with individual requests or spans. Requests
+/// on the same key execute in submission order within this handle. Results
+/// can arrive in any order, including during another submission.
+///
+/// Each bind allocates and owns its decayed callables until just before
+/// completion. Keep any referenced objects alive through completion. Copies
+/// of the binding share those callables and may outlive the closed handle.
+/// Binding or submitting after close throws std::logic_error. Only close
+/// may reenter the producer from a callback.
 template <detail::Payload Key, detail::ValueType Value = void>
 class handle {
   friend class table<Key, Value>;
@@ -33,7 +48,9 @@ class handle {
   }
 
  public:
+  /// Transfer admission. Existing bindings still address the same sequence.
   handle(handle&&) = default;
+  /// Close any replaced sequence before transferring admission.
   handle& operator=(handle&& other) noexcept {
     if (this != &other) {
       close();
@@ -41,59 +58,81 @@ class handle {
     }
     return *this;
   }
+  /// Close without waiting. The producer must still drive completion.
   ~handle() { close(); }
-  /// Stop admission without executing pending work. Repeated calls are harmless.
+  /// Stop admission and dispatch partial boxes without waiting or calling
+  /// user code. A call in progress finishes its admitted input first. Local
+  /// tails can execute on the next progress call. Repeated calls are harmless.
   void close() noexcept {
     if (token && !token->closed)
       token->producer.close(token);
   }
 
-  /// Receive a result per key, including misses, with its index across all bindings.
+  /// Read keys. The producer calls f(result<Key, Value>) for each executed
+  /// request, including misses. The index counts from zero across all bindings.
   template <class F>
-  auto bind(op::read, F&& f) {
-    return install<op::read>(detail::Silent{}, std::forward<F>(f));
+  auto bind(op::get_t, F&& f) {
+    return install<op::get_t>(detail::Silent{}, std::forward<F>(f));
   }
-  /// Call the binding with no arguments to visit all entries. Each row
-  /// carries the scan's index. An intervening write from another handle
-  /// can interrupt delivery. Check completion before using the traversal.
+  /// Call the binding with no arguments to visit entries in unspecified order.
+  /// Each result carries the scan's index. There is no concurrent snapshot.
+  /// Edits and generation changes can interrupt a traversal. Check completion
+  /// before using it. A stable table yields each key exactly once.
   template <class F>
-  auto bind(op::traverse, F&& f) {
-    return install<op::traverse>(detail::Silent{}, std::forward<F>(f));
+  auto bind(op::scan_t, F&& f) {
+    return install<op::scan_t>(detail::Silent{}, std::forward<F>(f));
   }
-  /// Insert set members or assign map values. A visitor can receive each prior state.
+  /// Insert set members or assign map values. Supply one value per map key.
+  /// An optional visitor receives each prior state, including absence.
   template <class F = detail::Silent>
-  auto bind(op::assign, F&& f = {}) {
-    return install<op::assign>(detail::Silent{}, std::forward<F>(f));
+  auto bind(op::set_t, F&& f = {}) {
+    return install<op::set_t>(detail::Silent{}, std::forward<F>(f));
   }
-  /// At ordered commit call a nonthrowing modifier. Maps pass (key, found, value&).
+  /// Invoke edit at ordered commit. It must be const-callable, nonthrowing
+  /// and safe on concurrent owners. Maps pass (key, found, value&), initially
+  /// zero bits on a miss. Return void to store the value or a modify_action.
   /// Sets pass (key, found) and use the returned bool as the new membership.
+  /// The optional producer visitor receives the state before the edit.
   template <class E, class F = detail::Silent>
-  auto bind(op::edit, E&& edit, F&& f = {}) {
-    return install<op::edit>(std::forward<E>(edit), std::forward<F>(f));
+  auto bind(op::modify_t, E&& edit, F&& f = {}) {
+    return install<op::modify_t>(std::forward<E>(edit), std::forward<F>(f));
   }
-  /// Like modify, with a value operand supplied for each key. The modifier
-  /// takes the operand last, after the reference to the current value.
+  /// Like modify, with a separate map operand per request. Concurrent owners
+  /// invoke the same const, nonthrowing edit(key, found, value&, operand).
+  /// The optional producer visitor receives the prior state.
   template <class E, class F = detail::Silent>
     requires(!std::is_void_v<Value>)
-  auto bind(op::fold, E&& edit, F&& f = {}) {
-    return install<op::fold>(std::forward<E>(edit), std::forward<F>(f));
+  auto bind(op::combine_t, E&& edit, F&& f = {}) {
+    return install<op::combine_t>(std::forward<E>(edit), std::forward<F>(f));
   }
-  /// Remove present keys. An optional visitor receives their prior state.
+  /// Remove present keys. An optional visitor receives the prior state,
+  /// including misses.
   template <class F = detail::Silent>
-  auto bind(op::remove, F&& f = {}) {
-    return install<op::remove>(detail::Silent{}, std::forward<F>(f));
+  auto bind(op::erase_t, F&& f = {}) {
+    return install<op::erase_t>(detail::Silent{}, std::forward<F>(f));
   }
 };
 
-/// A fixed-width dictionary. Keep the table alive through all completions.
+/// A fixed-width map or, with Value omitted, a set. Keys compare by bits.
+/// Use padding-free, trivially copyable types of at most eight bytes. The
+/// all-zero representation must be a valid map value.
+///
+/// The application drives the workers. Give each worker one exclusive
+/// driver, including calls through its handles and bindings. Synchronize
+/// all drivers before inspecting mutable storage or changing the team.
 template <detail::Payload Key, detail::ValueType Value = void>
 class table {
   detail::Team team;
 
  public:
+  /// Allocate workers and any transport. Storage is lazy. Invalid settings
+  /// throw std::invalid_argument and excess reservations or transport can
+  /// throw std::length_error. Allocation and random source errors propagate.
   explicit table(config c = {}) : team(c, !std::is_void_v<Value>) {}
   table(const table&) = delete;
   table& operator=(const table&) = delete;
+  /// Stop all drivers and finish every session first. Destruction with
+  /// pending sessions calls std::terminate. Settlement is optional.
   ~table() {
     if (pending())
       std::terminate();
@@ -105,24 +144,32 @@ class table {
   /// At a synchronized boundary replace a drained, settled mutable team
   /// with direct readers. A busy table returns false. Worker zero retires
   /// any detached transport incrementally through progress or maintain.
-  /// Allocation failure leaves the table unchanged. No entries are copied.
-  bool freeze(unsigned readers = 1) { return team.freeze(readers); }
-  /// Maximum mutable owners on the current storage, including any
-  /// migrating source. Before first allocation the reservation can grow.
+  /// No entries are copied. Allocation failure leaves the table unchanged.
+  /// Zero readers throws std::invalid_argument. Repeating freeze succeeds
+  /// only with the same reader count.
+  [[nodiscard]] bool freeze(unsigned readers = 1) { return team.freeze(readers); }
+  /// Geometric limit on mutable owners at a synchronized boundary, including
+  /// any migrating source. The transport budget can impose a tighter limit.
   unsigned max_shards() const noexcept {
     return team.store.current ? team.store.families() : detail::Layout::max_regions;
   }
   /// Reassign existing region families between calls on all workers.
   /// Requires no live session, detached team or frozen readers. Returns
   /// false on those conflicts or above max_shards(). No entries move.
-  /// On allocation failure the old team and its progress remain intact.
-  bool resize_shards(unsigned n) { return team.resize(n); }
-  /// Own the nonthrowing completion until the last accepted request is accounted for.
+  /// Zero or an unsupported count throws std::invalid_argument. An excess
+  /// transport request throws std::length_error. On failure the original
+  /// team and its progress remain intact.
+  [[nodiscard]] bool resize_shards(unsigned n) { return team.resize(n); }
+  /// Prepare on worker zero. Own the nonthrowing finish(completion) until
+  /// all accepted requests and their result deliveries are accounted for.
   template <class F>
   handle<Key, Value> prepare(F&& finish) {
     return prepare(0, std::forward<F>(finish));
   }
-  /// Prepare on the given producer. It drives admission, result delivery and completion.
+  /// Allocate a session on this producer. It calls finish(completion) once
+  /// from progress after close and final delivery. The callable must be
+  /// noexcept. A bad worker index throws std::out_of_range. On a synchronous
+  /// exception after preparation, close and drive the session as usual.
   template <class F>
   handle<Key, Value> prepare(unsigned index, F&& finish) {
     static_assert(std::is_nothrow_invocable_v<std::decay_t<F>&, completion>,
@@ -135,10 +182,13 @@ class table {
   }
   /// Drive one owner turn, one reply and at most one completion. Return
   /// whether this did work. Keep driving every mutable worker until
-  /// submission has ended everywhere and no sessions remain.
+  /// submission has ended everywhere and no sessions remain. A false return
+  /// can mean waiting for a peer. Callbacks run on this worker's driver.
   bool progress(unsigned worker = 0) { return team.progress(worker); }
   /// Assist a bounded amount of storage work on this worker. Returns
-  /// whether it did work. Drive all workers to settle a table.
+  /// whether it did work. Drive all workers to settle a table. Also retries
+  /// a stalled automatic step and propagates errors. This does not deliver
+  /// replies or finish sessions.
   bool maintain(unsigned worker = 0) { return team.maintain(worker); }
   /// At a quiescent boundary, check for unfinished storage work.
   /// Completion of every session does not imply settlement.
@@ -150,7 +200,8 @@ class table {
   }
   /// Committed entries. Inspect at a quiescent boundary or after freezing.
   std::size_t size() const noexcept { return team.store.size(); }
-  /// Quiescent requested bytes. Includes worker scratch, excludes user callbacks.
+  /// Inspect storage, workers and traffic at a synchronized boundary.
+  /// Walks the regions and their overflow banks, including a migrating source.
   statistics stats() const { return team.stats(); }
 };
 }  // namespace ikea::ht

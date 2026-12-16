@@ -2,11 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <random>
+#include <utility>
 
 #include "../types.hpp"
-#include "execute.hpp"
+#include "control.hpp"
+#include "generation.hpp"
+#include "layout.hpp"
+#include "packing.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
 inline Word random_word() {
@@ -14,7 +22,7 @@ inline Word random_word() {
   return (Word(random()) << 32) ^ random();
 }
 
-// A planner can observe an exception count before a removal and the
+// A planner can observe an outlier count before a removal and the
 // corresponding bin after it. Even an estimate widened to a whole word
 // cannot justify storing bits already present in the address or ctrl.
 inline Field suffix_field(Field estimate, Layout from, Layout to) {
@@ -43,8 +51,8 @@ class Store {
     }
     s.storage_bytes += g.front_bytes() + (s.overflow_bytes - before) + sizeof(g);
     s.ctrl_bytes += g.layout.groups() * sizeof(Ctrl);
-    s.key_exceptions += g.keys.exceptions();
-    s.value_exceptions += g.values.exceptions();
+    s.key_outliers += g.keys.outliers();
+    s.value_outliers += g.values.outliers();
   }
 
  public:
@@ -85,15 +93,13 @@ class Store {
     return latest.load(std::memory_order_acquire);
   }
 
-  Generation* start(Wave w, bool assigned) {
+  void start(Words codes, Words values) {
     std::lock_guard lock(publication);
     if (!current) {
-      auto fmt =
-          estimate(initial, {w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{}, map);
+      auto fmt = estimate(initial, codes, values, map);
       current = std::make_unique<Generation>(initial, fmt, salt);
       latest.store(current.get(), std::memory_order_release);
     }
-    return current.get();
   }
 
   static bool pressure(const Generation& g) noexcept {

@@ -1,8 +1,18 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <array>
+#include <bit>
+#include <cstdint>
+#include <ikea/ht/detail/control.hpp>
 #include <ikea/ht/detail/execute.hpp>
+#include <ikea/ht/detail/generation.hpp>
+#include <ikea/ht/detail/layout.hpp>
+#include <ikea/ht/detail/overflow.hpp>
+#include <ikea/ht/detail/packing.hpp>
+#include <ikea/ht/detail/wave.hpp>
+#include <ikea/ht/detail/word.hpp>
 #include <iostream>
 #include <random>
 
@@ -71,12 +81,30 @@ void lane_masks() {
     unsigned live = unsigned(random()), hits = live & unsigned(random());
     if (round < 32)
       live = hits = 1u << round;
+    else if (round < 64) {
+      live = ~(1u << (round - 32));
+      hits = 0;
+    } else if (round % 3 == 0) {
+      if (round % 6 == 0)
+        live = ~0u;
+      hits = 0;
+    }
     for (unsigned i = 0; i < 32; ++i) {
       auto bit = 1u << i;
-      c.lanes[i] = uint16_t(random() & Ctrl::summary);
+      c.lanes[i] = uint16_t(random() & ~Ctrl::live);
       if (live & bit)
         c.publish(i, hits & bit ? q : q ^ 1);
     }
+    auto expected = [&] {
+      for (unsigned i = 0; i < 32; ++i)
+        if (hits & (1u << i))
+          return i;
+      for (unsigned i = 0; i < 32; ++i)
+        if (!(live & (1u << i)))
+          return i;
+      return 0u;
+    };
+    CHECK(c.preferred(q) == expected());
     CHECK(c.matches(q) == hits && c.vacant() == ~live);
     for (unsigned i = 0; i < 32; ++i) {
       CHECK(c.occupied(i) == bool(live & (1u << i)));

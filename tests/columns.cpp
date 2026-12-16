@@ -14,6 +14,15 @@ struct Tiny {
 };
 static_assert(sizeof(Tiny) == 3);
 
+template <class T>
+concept CanStore = requires {
+  typename ht::table<T>;
+  typename ht::table<unsigned, T>;
+};
+static_assert(CanStore<Tiny> && CanStore<std::array<unsigned char, 8>>);
+static_assert(!CanStore<const unsigned> && !CanStore<unsigned[2]>);
+static_assert(!CanStore<std::array<unsigned char, 9>>);
+
 void membership() {
   ht::table<Word> seen({.initial_capacity = 35000, .seed = 265});
   std::array<Word, 400> ids{};

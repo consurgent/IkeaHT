@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <array>
-#include <ikea/ht/detail/storage.hpp>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <ikea/ht/detail/control.hpp>
+#include <ikea/ht/detail/layout.hpp>
+#include <ikea/ht/detail/transfer.hpp>
+#include <ikea/ht/detail/word.hpp>
 #include <random>
 
 #include "check.hpp"

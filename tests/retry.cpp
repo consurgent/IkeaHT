@@ -117,7 +117,7 @@ void interrupted_bucket() {
     CHECK(bool(rows.found[i]) == (i % 9 != 0));
     CHECK(rows.values[i] == (i % 9 ? 400 + i : 0));
   }
-  CHECK(dest->values.exceptions() == 35);
+  CHECK(dest->values.outliers() == 35);
 }
 
 void automatic_failure() {
@@ -184,7 +184,7 @@ void partial_handoff() {
   CHECK(!t.resize_shards(5));
   fail_array = true;
   try {
-    t.resize_shards(3);
+    (void)t.resize_shards(3);
     CHECK(false);
   } catch (const std::bad_alloc&) {}
   CHECK(!fail_array && t.workers() == 1 && t.stats().source_entries == n);

@@ -2,20 +2,40 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <bit>
+#include <cassert>
+#include <limits>
 #include <memory>
+#include <new>
 #include <utility>
+#if defined(__SSE2__)
+#include <immintrin.h>
+#endif
 
-#include "ctrl.hpp"
+#include "layout.hpp"
+#include "word.hpp"
 
 namespace ikea::ht::detail {
-struct Record {
-  Word code, value;
-};
-
 // A vacant position cannot terminate a search. A missing continuation
 // bit proves this class never passed the group. Preserve those bits
 // through deletion and partial rehash.
 class Overflow {
+  struct BackCtrl {
+    uint8_t tags[15], continued;
+    unsigned equal(uint8_t tag) const {
+#if defined(__SSE2__)
+      auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(this));
+      return unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_set1_epi8(char(tag))))) & 0x7fff;
+#else
+      unsigned result = 0;
+      for (unsigned i = 0; i < 15; ++i)
+        result |= unsigned(tags[i] == tag) << i;
+      return result;
+#endif
+    }
+  };
+  static_assert(sizeof(BackCtrl) == 16);
+
   struct Tag {
     Word home;
     uint8_t tag, bit;

@@ -209,7 +209,7 @@ void budget() {
   T single({.transport_budget = 0});
   CHECK(!single.stats().transport_bytes);
   try {
-    single.resize_shards(2);
+    (void)single.resize_shards(2);
     CHECK(false);
   } catch (const std::length_error&) {}
   CHECK(single.workers() == 1);

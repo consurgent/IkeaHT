@@ -2,17 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <memory>
+#include <algorithm>
+#include <bit>
+#include <cassert>
+#include <cstddef>
+#include <limits>
 #include <new>
-#include <utility>
+#include <type_traits>
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
 
-#include "layout.hpp"
-
 namespace ikea::ht::detail {
+using std::byte;
+using std::size_t;
+
 // Large front arrays start on demand-zero pages. A reservation owns
 // its entire virtual interval until all users of the generation retire.
 template <class T>

@@ -116,7 +116,7 @@ void rare() {
   active.close();
   drain(t);
   while (t.maintain()) {}
-  CHECK(t.stats().value_bytes == 2 && t.stats().value_exceptions == 1);
+  CHECK(t.stats().value_bytes == 2 && t.stats().value_outliers == 1);
   v.front() = ~Word(19999);
   std::fill(v.begin() + 1, v.begin() + 5000, 500);
   compare(t, v);
