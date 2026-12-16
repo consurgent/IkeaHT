@@ -113,7 +113,15 @@ struct Layout {
   }
   constexpr size_t groups() const { return size_t(regions) * buckets; }
   constexpr bool half() const { return buckets == expanded; }
-  constexpr Layout next() const { return {regions << half(), !half()}; }
+  constexpr Layout next() const {
+    Layout result(regions << half(), !half());
+    // Let up to three address bits overlap the fingerprint so most
+    // steps preserve all packed records. At least eleven bits still
+    // distinguish entries within a bucket.
+    if (result.shift - shift <= 3)
+      result.shift = shift;
+    return result;
+  }
   constexpr unsigned region(Word code) const {
     return unsigned(code >> region_bits) & (regions - 1);
   }
@@ -133,6 +141,29 @@ struct Layout {
   }
 };
 
+// The low region bits are stable across every half step. A team
+// distributes one period, then repeats the same assignment for children.
+struct Assignment {
+  unsigned workers, period;
+  unsigned owner(Word code) const {
+    auto stripe = unsigned(code >> Layout::region_bits) & (period - 1);
+    return unsigned(Word(stripe) * workers / period);
+  }
+  unsigned boundary(unsigned worker) const {
+    return unsigned((Word(worker) * period + workers - 1) / workers);
+  }
+};
+
+struct Stripes {
+  unsigned first = 0, last = 1, period = 1;
+  Stripes() = default;
+  Stripes(Assignment a, unsigned i)
+      : first(a.boundary(i)), last(a.boundary(i + 1)), period(a.period) {}
+  unsigned next(unsigned i) const {
+    return i + 1 + (((i & (period - 1)) + 1 == last) ? period - last + first : 0);
+  }
+};
+
 struct Range {
   Word lo = ~Word{}, hi = 0;
   void add(Word x) {
@@ -144,6 +175,7 @@ struct Range {
 struct Field {
   Word base, mask;
   unsigned bytes;
+  bool operator==(const Field&) const = default;
   bool fits(Word x) const { return x - base <= mask; }
   static Field pack(Range r, unsigned minimum = 0) {
     if (r.hi < r.lo)
@@ -160,6 +192,7 @@ struct Field {
 struct Packing {
   Field key, value;
   unsigned stride;
+  bool operator==(const Packing&) const = default;
   Packing(Field k, Field v) : key(k), value(v), stride(k.bytes + v.bytes) {}
   static Word load(const byte* p) {
     Word w;

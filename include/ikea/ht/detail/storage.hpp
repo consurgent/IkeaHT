@@ -8,6 +8,7 @@
 #include "census.hpp"
 #include "overflow.hpp"
 #include "pages.hpp"
+#include "transfer.hpp"
 
 namespace ikea::ht::detail {
 using Words = std::span<const Word>;
@@ -67,6 +68,18 @@ struct Position {
   bool found() const { return lane != absent || back; }
 };
 
+// Exactly the prefix has moved. Only a failed move can leave the next
+// bucket open between turns. Page cursors may lag the record cursor.
+struct Region {
+  Overflow back;
+  unsigned prefix = 0;
+  bool open = false;
+  size_t spill = 0;
+  size_t returned_slots = 0, returned_ctrl = 0;
+};
+
+enum class Location { source, destination, crossing };
+
 // Each generation owns one pair of front arrays. Even a zero-stride
 // range has a guard for wide reads. Padding keeps them within ownership.
 class Generation {
@@ -83,11 +96,56 @@ class Generation {
   const Packing packing;
   const Word salt;
   Census keys, values;
+  std::atomic<size_t> population = 0;
+  std::unique_ptr<Generation> source;
+  std::atomic<unsigned> participants = 0;
+
+  // Apply net changes once per turn, including a committed prefix on
+  // exceptional return. Unsigned subtraction represents a negative net.
+  struct Change {
+    Generation& generation;
+    size_t net = 0;
+    ~Change() {
+      if (net)
+        generation.population.fetch_add(net, std::memory_order_relaxed);
+    }
+  };
 
  private:
   Pages<Ctrl> ctrl;
   Pages<byte> slots;
-  std::unique_ptr<Overflow[]> backs;
+  std::unique_ptr<Region[]> ranges;
+  byte* address(unsigned i, unsigned b) const {
+    return slots.data() + size_t(b) * Layout::lanes * packing.stride + i * guard;
+  }
+
+  unsigned split(unsigned region, unsigned bucket, Generation& dst) noexcept {
+    auto& in = ctrl[bucket];
+    auto live = ~in.vacant();
+    if (!live)
+      return 0;
+    auto* p = address(region, bucket);
+    auto send = [&](unsigned r, unsigned b, unsigned mask) {
+      return mask ? append_packed(in, p, mask, dst.ctrl[b], dst.address(r, b), packing.stride) : 0u;
+    };
+    if (!layout.half()) {
+      auto base = bucket + (bucket >> 1);
+      auto upper = thirds(in, 2 - (bucket & 1));
+      auto n = send(region, base, live & ~upper);
+      return n + send(region, base + 1, live & upper);
+    }
+    // Reverse the 3:2 mapping first. The middle bucket contains
+    // odd origins with residue zero and even origins with residue two.
+    unsigned digit = bucket % 3, base = 2 * (bucket / 3);
+    unsigned odd = digit == 1 ? ~thirds(in, 1) : digit == 2 ? ~0u : 0;
+    unsigned upper = fp_bit(in, std::bit_width(layout.mask) - layout.shift);
+    auto child = [&](unsigned r, unsigned b, unsigned m) {
+      auto n = send(r, b, m & ~odd);
+      return n + send(r, b + 1, m & odd);
+    };
+    auto n = child(region, base, live & ~upper);
+    return n + child(region + layout.regions, base + layout.mask + 1, live & upper);
+  }
 
  public:
   Generation(Layout g, Packing fmt, Word salt)
@@ -96,25 +154,44 @@ class Generation {
         salt(salt),
         ctrl(layout.groups()),
         slots(slot_bytes()),
-        backs(std::make_unique<Overflow[]>(layout.regions)) {}
+        ranges(std::make_unique<Region[]>(layout.regions)) {}
   size_t front_bytes() const {
-    return layout.groups() * sizeof(Ctrl) + slot_bytes() + sizeof(Overflow) * layout.regions;
+    return layout.groups() * sizeof(Ctrl) + slot_bytes() + sizeof(Region) * layout.regions;
   }
-  Overflow& overflow(Word code) const { return backs[layout.region(code)]; }
-  const Overflow& at(unsigned region) const { return backs[region]; }
+  Overflow& overflow(Word code) const { return ranges[layout.region(code)].back; }
+  Region& range(unsigned region) const { return ranges[region]; }
+  const Overflow& at(unsigned region) const { return ranges[region].back; }
+
+  Location location(Word code) const {
+    auto i = layout.region(code);
+    auto& r = ranges[i];
+    auto b = layout.bucket(code);
+    auto offset = b - i * layout.buckets;
+    // The address comparison can be unpredictable. Only an opened
+    // bucket or a residual yard needs another test and only the
+    // latter consults an old summary, before its page is retired.
+    bool partial = r.open & (offset == r.prefix);
+    bool residual = bool(r.back.size()) & (offset < r.prefix);
+    if ((partial | residual) && (partial || ctrl[b].maybe(code >> layout.shift))) [[unlikely]]
+      return Location::crossing;
+    return offset >= r.prefix ? Location::source : Location::destination;
+  }
+
+  bool retired(unsigned i) const {
+    return ranges[i].returned_ctrl == layout.buckets * sizeof(Ctrl);
+  }
+  void move(unsigned i, Generation& dst, Overflow::Work& work, unsigned budget);
 
   unsigned occupied(unsigned bucket) const { return ~ctrl[bucket].vacant(); }
   Record decode(unsigned region, unsigned bucket, unsigned lane) const {
     auto fp = Ctrl::fp(ctrl[bucket].lanes[lane]);
-    auto* slot =
-        slots.data() + (size_t(bucket) * Layout::lanes + lane) * packing.stride + region * guard;
+    auto* slot = address(region, bucket) + lane * packing.stride;
     return {layout.code(bucket, fp, packing.suffix(slot)), packing.read(slot)};
   }
 
   Probe probe(Word code) const {
     unsigned bucket = layout.bucket(code);
-    auto offset = size_t(bucket) * Layout::lanes * packing.stride + layout.region(code) * guard;
-    return {ctrl.data() + bucket, slots.data() + offset, code >> layout.shift};
+    return {ctrl.data() + bucket, address(layout.region(code), bucket), code >> layout.shift};
   }
 
   // This is the only multi-candidate search. A false fingerprint
@@ -179,4 +256,64 @@ class Generation {
       p.ctrl->erase(pos.lane);
   }
 };
+
+// Assistance runs strictly between executor turns. Clear a source lane
+// only after publishing its exact destination. A failed insert leaves
+// that lane live and all earlier lanes absent, which is the retry log.
+inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, unsigned budget) {
+  auto& r = ranges[i];
+  const unsigned n = layout.buckets;
+  const unsigned first = i * n;
+  Change removed{*this}, added{dst};
+  auto transfer = [&](Record x) {
+    dst.write(dst.probe(x.code), x.code, {}, x.value, work);
+    --removed.net;
+    ++added.net;
+  };
+  bool compatible = layout.half() != dst.layout.half() && layout.shift == dst.layout.shift &&
+                    packing == dst.packing;
+  while (r.prefix < n && budget) {
+    unsigned b = first + r.prefix;
+    r.open = true;
+    if (compatible) {
+      auto moved = split(i, b, dst);
+      removed.net -= moved;
+      added.net += moved;
+    }
+    for (unsigned m = occupied(b); m; m &= m - 1) {
+      auto lane = std::countr_zero(m);
+      transfer(decode(i, b, lane));
+      ctrl[b].erase(lane);
+    }
+    ++r.prefix;
+    r.open = false;
+    --budget;
+  }
+  size_t stride = Layout::lanes * packing.stride;
+  size_t base = size_t(first) * stride + i * guard;
+  size_t end = base + r.prefix * stride + (r.prefix == n ? guard : 0);
+  r.returned_slots = slots.discard(base + r.returned_slots, end, r.prefix == n) - base;
+  if (r.prefix < n || r.back.queued())
+    return;
+
+  // New writes now all target the destination. The source yard has
+  // stable indices and can only lose records. Releases need no back
+  // lookup once its last live tag has been removed.
+  while (r.spill < r.back.group_count() && budget) {
+    for (auto m = r.back.occupied(r.spill); m; m &= m - 1) {
+      auto e = r.back.entry(r.spill, std::countr_zero(m));
+      auto x = *e.record;
+      transfer(x);
+      erase(probe(x.code), x.code, {Position::absent, e});
+    }
+    ++r.spill;
+    --budget;
+  }
+  if (r.back.size() || base + r.returned_slots < end)
+    return;
+  r.back = {};
+  auto ctrl_base = size_t(first) * sizeof(Ctrl);
+  r.returned_ctrl =
+      ctrl.discard(ctrl_base + r.returned_ctrl, ctrl_base + n * sizeof(Ctrl), true) - ctrl_base;
+}
 }  // namespace ikea::ht::detail

@@ -47,6 +47,9 @@ struct statistics {
   std::size_t storage_bytes = 0, ctrl_bytes = 0, overflow_bytes = 0, overflow_entries = 0;
   std::size_t capacity = 0, worker_bytes = 0;
   std::size_t key_exceptions = 0, value_exceptions = 0;
+  std::size_t source_entries = 0;
+  unsigned regions = 0, stalled_workers = 0;
+  bool half = false, migrating = false;
   unsigned key_bytes = 0, value_bytes = 0;
   std::size_t bytes() const noexcept { return storage_bytes + worker_bytes; }
 };

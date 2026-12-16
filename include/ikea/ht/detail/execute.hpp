@@ -37,12 +37,20 @@ struct Cursor {
   unsigned region = 0;
   size_t group = 0;
   unsigned lane = 0;
+  bool second = false;
   template <unsigned n>
-  bool read(const Generation& g, Columns<n>& out, unsigned& count, unsigned limit) {
+  bool read(const Generation& g, Stripes owned, Columns<n>& out, unsigned& count, unsigned limit) {
     auto buckets = g.layout.buckets;
+    region = std::max(region, owned.first);
     unsigned groups = 64;
     while (region < g.layout.regions && groups--) {
       auto& back = g.at(region);
+      group = std::max(group, size_t(g.range(region).prefix));
+      if (group >= buckets + back.group_count()) {
+        group = 0;
+        region = owned.next(region);
+        continue;
+      }
       bool front = group < buckets;
       unsigned bucket = region * buckets + unsigned(group);
       unsigned mask = front ? g.occupied(bucket) : back.occupied(group - buckets);
@@ -57,10 +65,10 @@ struct Cursor {
       lane = 0;
       if (++group == buckets + back.group_count()) {
         group = 0;
-        ++region;
+        region = owned.next(region);
       }
     }
-    return region == g.layout.regions;
+    return region >= g.layout.regions;
   }
 };
 
@@ -159,27 +167,59 @@ class Writer {
   // Ambiguous locations and unexpected membership use the same exact
   // operation. A modifier runs once, even if publishing its result fails.
   template <class Edit>
-  [[gnu::noinline]] Answer exact(Generation& g, Wave w, unsigned i, size_t& count, Edit& edit) {
+  [[gnu::noinline]] Answer exact(Generation::Change& here, Generation::Change* residual, Wave w,
+                                 unsigned i, Edit& edit) {
     auto code = w.codes[i];
+    auto& g = here.generation;
     auto p = g.probe(code);
     auto pos = g.locate(p, code, p.hits());
     auto before = g.before(p, pos);
+    auto prior = pos;
+    Probe old{};
+    if (residual && !pos.found()) {
+      // An earlier occurrence in this very wave can have promoted
+      // the key. Only consult the source if still absent here.
+      auto& src = residual->generation;
+      old = src.probe(code);
+      prior = src.locate(old, code, old.hits());
+      before = src.before(old, prior);
+    } else
+      residual = nullptr;
     auto after = edit(i, before);
     if (after.found)
       g.write(p, code, pos, after.value, work);
     else
       g.erase(p, code, pos);
-    count += int(after.found) - int(pos.found());
+    here.net += int(after.found) - int(pos.found());
+    if (residual && prior.found()) {
+      residual->generation.erase(old, code, prior);
+      --residual->net;
+    }
     return before;
   }
 
  public:
   Overflow::Work work;
-  template <bool report, class Edit>
-  void write(Generation& g, Wave w, size_t& count, unsigned& done, Edit edit) {
+  template <bool report, bool moving, class Edit>
+  void write(Generation& active, Generation* source, Wave w, unsigned& done, Edit edit) {
+    Generation::Change changes[] = {{active}, {moving ? *source : active}};
     Probes probes;
-    probes.issue(g, w);
-    const auto fmt = g.packing;
+    Location roles[wave_limit];
+    auto from = [&](unsigned i) { return moving && roles[i] == Location::source; };
+    if constexpr (moving) {
+      for (unsigned i = 0; i < w.size; ++i) {
+        roles[i] = source->location(w.codes[i]);
+        probes.rows[i] = changes[from(i)].generation.probe(w.codes[i]);
+      }
+      for (unsigned i = 0; i < w.size; ++i)
+        prefetch(probes.rows[i].ctrl);
+    } else
+      probes.issue(active, w);
+    const auto fmt = active.packing;
+    const bool repack = moving && source->packing != fmt;
+    auto format = [&](unsigned i) -> const Packing& {
+      return repack && from(i) ? source->packing : fmt;
+    };
     const bool replacing = expect_hits;
     uint8_t predicted[wave_limit];
     // Warm the address that will most often be written. A prediction
@@ -189,18 +229,26 @@ class Writer {
       auto m = replacing ? p.hits() : p.ctrl->vacant();
       auto lane = std::countr_zero(m) & 31;
       predicted[i] = uint8_t(lane);
-      auto* slot = p.slot(lane, fmt);
+      auto& layout = format(i);
+      auto* slot = p.slot(lane, layout);
       prefetch_write(slot);
-      prefetch_write(slot + fmt.stride);
+      prefetch_write(slot + layout.stride);
     }
     unsigned present = 0;
     for (unsigned i = 0; i < w.size; ++i) {
       auto p = probes.rows[i];
       auto lane = predicted[i];
+      auto& fmt = format(i);
+      auto& here = changes[from(i)];
+      auto& count = here.net;
+      auto& g = here.generation;
       auto* slot = p.slot(lane, fmt);
       done = i;
       Answer before;
-      if (replacing && (unsigned(p.ctrl->matches(lane, p.q)) & (fmt.suffix(slot) == p.suffix()))) {
+      if (moving && roles[i] == Location::crossing) [[unlikely]]
+        before = exact(here, &changes[1], w, i, edit);
+      else if (replacing &&
+               (unsigned(p.ctrl->matches(lane, p.q)) & (fmt.suffix(slot) == p.suffix()))) {
         before = {fmt.read(slot), true};
         auto after = edit(i, before);
         if (after.found && fmt.value.fits(after.value)) [[likely]]
@@ -225,7 +273,7 @@ class Writer {
           ++count;
         }
       } else {
-        before = exact(g, w, i, count, edit);
+        before = exact(here, nullptr, w, i, edit);
       }
       present += before.found;
       if constexpr (report)

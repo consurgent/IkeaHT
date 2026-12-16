@@ -5,11 +5,10 @@
 #include <atomic>
 #include <functional>
 #include <optional>
-#include <random>
 #include <utility>
 
 #include "../types.hpp"
-#include "execute.hpp"
+#include "owner.hpp"
 
 namespace ikea::ht::detail {
 class Worker;
@@ -21,7 +20,7 @@ struct Command {
   virtual ~Command() = default;
   // Only application of a request may cross to the owner. The producer
   // alone delivers rows and changes session accounting.
-  virtual void apply(Worker&, Wave, unsigned&) const = 0;
+  virtual void apply(Owner&, Wave, unsigned&) const = 0;
   virtual void deliver(Wave, size_t, const size_t* = nullptr) noexcept = 0;
 };
 
@@ -59,53 +58,6 @@ struct Listener final : Session {
   }
 };
 
-inline Word random_word() {
-  std::random_device random;
-  return (Word(random()) << 32) ^ random();
-}
-
-struct Store {
-  Layout layout;
-  Permutation mix;
-  Word salt;
-  std::unique_ptr<Generation> current;
-  size_t count = 0;
-  const bool map;
-  bool frozen = false;
-  std::atomic<size_t> sessions = 0;
-  Store(config c, bool with_values)
-      : layout(Layout::reserve(c.initial_capacity)),
-        mix(c.seed ? c.seed : random_word()),
-        salt(random_word()),
-        map(with_values) {}
-  Generation& start(Wave w, bool assigned) {
-    if (!current) {
-      auto fmt =
-          estimate(layout, {w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{}, map);
-      current = std::make_unique<Generation>(layout, fmt, salt);
-    }
-    return *current;
-  }
-  statistics stats() const {
-    statistics s;
-    if (current) {
-      auto& g = *current;
-      s.capacity = g.layout.groups() * Layout::lanes;
-      s.ctrl_bytes = g.layout.groups() * sizeof(Ctrl);
-      for (unsigned i = 0; i < g.layout.regions; ++i) {
-        s.overflow_entries += g.at(i).size();
-        s.overflow_bytes += g.at(i).bytes();
-      }
-      s.storage_bytes = g.front_bytes() + s.overflow_bytes + sizeof(g);
-      s.key_bytes = g.packing.key.bytes;
-      s.value_bytes = g.packing.value.bytes;
-      s.key_exceptions = g.keys.exceptions();
-      s.value_exceptions = g.values.exceptions();
-    }
-    return s;
-  }
-};
-
 // Only one worker drives a producer. Closing during a callback queues
 // the session, but cannot retire anything borrowed by the active call.
 class alignas(64) Worker {
@@ -128,7 +80,7 @@ class alignas(64) Worker {
     auto& state = op.session.status;
     unsigned done = 0;
     try {
-      op.apply(*this, w, done);
+      op.apply(owner, w, done);
     } catch (...) {
       if (!state.execution_error)
         state.execution_error = std::current_exception();
@@ -136,13 +88,13 @@ class alignas(64) Worker {
     state.processed += done;
     w.size = done;
     op.deliver(w, index);
-    if (writer.work.first && !scan.op)
-      advance();
+    if (!scan.op)
+      owner.assist(std::max(1u, done));
   }
 
   void run_pending() noexcept {
     if (used) {
-      auto mix = store.mix;
+      auto mix = owner.store.mix;
       for (unsigned i = 0; i < used; ++i)
         input.codes[i] = mix(input.codes[i]);
       local(*command, input.view(used), base);
@@ -154,11 +106,11 @@ class alignas(64) Worker {
   void fragment() noexcept {
     assert(!used && scan.op);
     auto& s = scan.op->session;
-    if (scan.version != version) {
+    if (scan.version != owner.version) {
       s.status.scan_interrupted = true;
     } else {
       unsigned rows = 0;
-      bool end = !store.current || scan.cursor.read(*store.current, input, rows, width);
+      bool end = owner.traverse(scan.cursor, input, rows, width);
       scan.op->deliver(input.view(rows), scan.index);
       if (!end)
         return;
@@ -177,11 +129,8 @@ class alignas(64) Worker {
   }
 
  public:
-  Store& store;
+  Owner owner;
   unsigned width;
-  Word version = 0;
-  Reader reader;
-  Writer writer;
   struct Call {
     Worker& w;
     explicit Call(Worker& w) : w(w) {
@@ -191,7 +140,7 @@ class alignas(64) Worker {
     }
     ~Call() { w.entered = false; }
   };
-  Worker(Store& s, unsigned width) : store(s), width(width) {
+  Worker(Store& s, unsigned width, Stripes owned = {}) : owner(s, owned), width(width) {
     if (!width || width > wave_limit)
       throw std::invalid_argument("probe_width must be between 1 and 256");
   }
@@ -205,12 +154,11 @@ class alignas(64) Worker {
 
   bool active() const { return entered; }
 
-  bool advance() noexcept {
-    if (scan.op || !writer.work.first)
+  bool maintain() {
+    if (scan.op)
       return false;
-    ++version;
-    for (unsigned n = 0; n < 8 && writer.work.step(store.salt); ++n) {}
-    return true;
+    owner.maintenance_error = nullptr;
+    return owner.step();
   }
 
   bool progress() {
@@ -229,10 +177,17 @@ class alignas(64) Worker {
         return work;
       }
       s->complete();
-      store.sessions.fetch_sub(1, std::memory_order_release);
+      owner.store.sessions.fetch_sub(1, std::memory_order_release);
       return true;
     }
-    return advance() || work;
+    if (work || scan.op || owner.maintenance_error)
+      return work;
+    try {
+      return owner.step();
+    } catch (...) {
+      owner.maintenance_error = std::current_exception();
+      return false;
+    }
   }
 
   size_t traverse(Command& op) {
@@ -245,7 +200,7 @@ class alignas(64) Worker {
     while (scan.op)
       fragment();
     ++s.outstanding;
-    scan = {&op, index, version, {}};
+    scan = {&op, index, owner.begin_scan(), {}};
     return index;
   }
 
@@ -281,7 +236,7 @@ class alignas(64) Worker {
     // the scan's position in its FIFO. Other sessions can interleave.
     while (scan.op && &scan.op->session == &cmd.session)
       fragment();
-    auto mix = store.mix;
+    auto mix = owner.store.mix;
     size_t offset = 0;
     while (offset < keys.size()) {
       if (!used && keys.size() - offset >= width) {

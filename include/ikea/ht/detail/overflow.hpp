@@ -115,6 +115,7 @@ class Overflow {
   };
 
   size_t size() const { return count; }
+  bool queued() const { return link != nullptr; }
   size_t group_count() const { return current.groups + previous.groups; }
   size_t bytes() const { return group_count() * (sizeof(BackCtrl) + 15 * sizeof(Record)); }
   unsigned occupied(size_t j) const {

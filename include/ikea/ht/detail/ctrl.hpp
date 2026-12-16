@@ -44,8 +44,11 @@ struct alignas(64) Ctrl {
   }
   unsigned vacant() const { return equal<live>(0); }
   // Each summary bit belongs to the entire bucket, independent of lane occupancy.
-  bool maybe(Word q) const { return lanes[q & 31] & summary; }
-  void mark(Word q) { lanes[q & 31] |= summary; }
+  // Up to three low fingerprint bits can also be address bits. In
+  // that case q & 31 would select just four bits within the bucket.
+  static unsigned bit(Word q) { return (q >> 3) & 31; }
+  bool maybe(Word q) const { return lanes[bit(q)] & summary; }
+  void mark(Word q) { lanes[bit(q)] |= summary; }
   void publish(unsigned i, Word q) { lanes[i] = (lanes[i] & summary) | live | fp(q); }
   void erase(unsigned i) { lanes[i] &= summary; }
 };

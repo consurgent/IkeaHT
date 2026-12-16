@@ -39,19 +39,13 @@ class Operation final : public Command {
       : Command(s), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
 
   static constexpr bool traversal = std::is_same_v<Action, op::traverse>;
-  void apply(Worker& worker, Wave w, unsigned& done) const override {
-    auto& store = worker.store;
+  void apply(Owner& owner, Wave w, unsigned& done) const override {
     if constexpr (traversal) {
       std::terminate();
     } else if constexpr (std::is_same_v<Action, op::read>) {
-      if (store.current)
-        worker.reader.read(*store.current, w);
-      else
-        for (unsigned i = 0; i < w.size; ++i)
-          w.answer(i, {});
+      owner.read(w);
       done = w.size;
     } else {
-      auto& g = store.start(w, assigned);
       auto change = [&](unsigned i, Answer previous) noexcept -> Answer {
         if constexpr (std::is_same_v<Action, op::assign>) {
           if constexpr (set)
@@ -61,7 +55,7 @@ class Operation final : public Command {
         } else if constexpr (std::is_same_v<Action, op::remove>)
           return {};
         else {
-          auto key = object<K>(store.mix.key(w.codes[i]));
+          auto key = object<K>(owner.store.mix.key(w.codes[i]));
           if constexpr (set) {
             static_assert(std::is_nothrow_invocable_r_v<bool, const Edit&, K, bool>,
                           "a set modifier must be nonthrowing and return membership");
@@ -72,15 +66,14 @@ class Operation final : public Command {
             return update(std::move(key), previous);
         }
       };
-      ++worker.version;
-      worker.writer.write<reporting>(g, w, store.count, done, change);
+      owner.write<reporting>(w, assigned, done, change);
     }
   }
 
   void deliver(Wave w, size_t base, const size_t* positions) noexcept override {
     if constexpr (reporting) {
       auto& state = session.status;
-      auto mix = session.producer.store.mix;
+      auto mix = session.producer.owner.store.mix;
       state.delivered += w.size;
       for (unsigned i = 0; i < w.size; ++i) {
         try {

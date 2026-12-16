@@ -19,7 +19,7 @@ class handle {
     token->check();
     detail::Worker::Call guard(token->producer);
     if constexpr (!std::is_same_v<Action, op::read> && !std::is_same_v<Action, op::traverse>)
-      if (token->producer.store.frozen)
+      if (token->producer.owner.store.frozen)
         throw std::logic_error("cannot bind an edit on a frozen table");
     using Op = detail::Operation<Key, Value, Action, std::decay_t<E>, std::decay_t<F>>;
     auto fresh = std::make_unique<Op>(*token, std::forward<E>(edit), std::forward<F>(result));
@@ -150,13 +150,15 @@ class table {
   bool maintain(unsigned worker = 0) {
     auto& w = team.at(worker);
     detail::Worker::Call guard(w);
-    return w.advance();
+    return w.maintain();
   }
   /// At a quiescent boundary, check for unfinished storage work.
   /// Completion of every session does not imply settlement.
   bool settled() const noexcept {
+    if (store.current && (store.current->source || detail::Store::pressure(*store.current)))
+      return false;
     for (auto& w : team)
-      if (w.writer.work.first)
+      if (w.owner.busy())
         return false;
     return true;
   }
@@ -164,10 +166,12 @@ class table {
   /// zero as a team exit condition. A frozen reader can finish independently.
   std::size_t pending() const noexcept { return store.sessions.load(std::memory_order_acquire); }
   /// Committed entries. Inspect at a quiescent boundary or after freezing.
-  std::size_t size() const noexcept { return store.count; }
+  std::size_t size() const noexcept { return store.size(); }
   /// Quiescent requested bytes. Includes worker scratch, excludes user callbacks.
   statistics stats() const {
     auto s = store.stats();
+    for (auto& w : team)
+      s.stalled_workers += bool(w.owner.maintenance_error);
     s.worker_bytes = sizeof(*this) + sizeof(detail::Worker) * team.capacity();
     return s;
   }

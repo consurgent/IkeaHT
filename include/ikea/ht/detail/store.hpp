@@ -1,0 +1,146 @@
+// Copyright 2026 Ashton Six
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <mutex>
+#include <random>
+
+#include "../types.hpp"
+#include "execute.hpp"
+
+namespace ikea::ht::detail {
+inline Word random_word() {
+  std::random_device random;
+  return (Word(random()) << 32) ^ random();
+}
+
+// One published generation for the table. The control gate serializes
+// only its initial allocation and competing plans. Nobody holds it
+// across user code, migration or a wait for another owner to progress.
+class Store {
+  std::mutex publication;
+  std::atomic<Generation*> latest = nullptr;
+  std::atomic<bool> moving = false;
+
+  static void account(statistics& s, const Generation& g) {
+    auto before = s.overflow_bytes;
+    for (unsigned i = 0; i < g.layout.regions; ++i) {
+      s.overflow_entries += g.at(i).size();
+      s.overflow_bytes += g.at(i).bytes();
+    }
+    s.storage_bytes += g.front_bytes() + (s.overflow_bytes - before) + sizeof(g);
+    s.ctrl_bytes += g.layout.groups() * sizeof(Ctrl);
+    s.key_exceptions += g.keys.exceptions();
+    s.value_exceptions += g.values.exceptions();
+  }
+
+ public:
+  Layout initial;
+  Assignment assignment;
+  const Permutation mix;
+  const Word salt;
+  const bool map;
+  bool frozen = false;
+  std::unique_ptr<Generation> current;
+  alignas(64) std::atomic<size_t> sessions = 0;
+
+  Store(config c, bool with_values)
+      : initial(Layout::reserve(c.initial_capacity)),
+        assignment{1, initial.regions},
+        mix(c.seed ? c.seed : random_word()),
+        salt(random_word()),
+        map(with_values) {}
+
+  Generation* observe() const noexcept {
+    if (frozen || assignment.workers == 1)
+      return current.get();
+    return latest.load(std::memory_order_acquire);
+  }
+
+  Generation* start(Wave w, bool assigned) {
+    std::lock_guard lock(publication);
+    if (!current) {
+      auto fmt =
+          estimate(initial, {w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{}, map);
+      current = std::make_unique<Generation>(initial, fmt, salt);
+      latest.store(current.get(), std::memory_order_release);
+    }
+    return current.get();
+  }
+
+  static bool pressure(const Generation& g) noexcept {
+    auto n = g.population.load(std::memory_order_relaxed);
+    return n > Word(g.layout.groups()) * Layout::target || g.keys.crowded(n) || g.values.crowded(n);
+  }
+
+  bool review(Generation& g) {
+    if (moving.load(std::memory_order_acquire))
+      return false;
+    std::unique_lock lock(publication, std::try_to_lock);
+    if (!lock || current.get() != &g || moving.load(std::memory_order_acquire))
+      return false;
+    auto n = g.population.load(std::memory_order_relaxed);
+    auto layout = g.layout;
+    if (n > Word(layout.groups()) * Layout::target)
+      layout = layout.next();
+    auto k = g.keys.choose(g.packing.key, n);
+    auto v = g.values.choose(g.packing.value, n, map ? 1 : 0);
+    if (layout.shift != g.layout.shift) {
+      // Reclaim the accumulated address bits. Cap spare high bits
+      // to those a mixed code could actually contain.
+      auto hi = std::min(k.base + k.mask, ~Word{} >> (g.layout.shift + Layout::fp_bits));
+      auto bits = layout.shift - g.layout.shift;
+      k = Field::pack({k.base >> bits, hi >> bits});
+    }
+    if (layout.buckets == g.layout.buckets && k.base == g.packing.key.base &&
+        k.bytes == g.packing.key.bytes && v.base == g.packing.value.base &&
+        v.bytes == g.packing.value.bytes)
+      return false;
+    auto next = std::make_unique<Generation>(layout, Packing(k, v), salt);
+    next->participants.store(assignment.workers, std::memory_order_relaxed);
+    next->source = std::move(current);
+    current = std::move(next);
+    moving.store(true, std::memory_order_release);
+    latest.store(current.get(), std::memory_order_release);
+    return true;
+  }
+
+  // Every owner participates, including those which had no requests
+  // during the transition. Nobody may acquire a source after its ack.
+  void release(Generation& g) noexcept {
+    if (g.participants.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      g.source.reset();
+      moving.store(false, std::memory_order_release);
+    }
+  }
+
+  // Table-wide inspection requires quiescence. Live execution uses
+  // only the generation published for the duration of a turn.
+  size_t size() const noexcept {
+    if (!current)
+      return 0;
+    auto n = current->population.load(std::memory_order_relaxed);
+    if (current->source)
+      n += current->source->population.load(std::memory_order_relaxed);
+    return n;
+  }
+  statistics stats() const {
+    statistics s;
+    if (current) {
+      auto& g = *current;
+      account(s, g);
+      s.capacity = g.layout.groups() * Layout::lanes;
+      s.key_bytes = g.packing.key.bytes;
+      s.value_bytes = g.packing.value.bytes;
+      s.regions = g.layout.regions;
+      s.half = g.layout.half();
+      if (g.source) {
+        account(s, *g.source);
+        s.source_entries = g.source->population.load(std::memory_order_relaxed);
+        s.migrating = true;
+      }
+    }
+    return s;
+  }
+};
+}  // namespace ikea::ht::detail
