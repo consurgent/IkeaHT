@@ -3,7 +3,9 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <ikea/ht.hpp>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -142,10 +144,142 @@ void interleave() {
     CHECK(results[i] == i + 1);
 }
 
+// A producer may be holding a partial column for a different handle.
+// In particular a span, even an empty one, returns the next index in
+// its own session. Both kinds of submission belong to the same stream.
+void queued(unsigned width) {
+  T t({.probe_width = width});
+  std::array<unsigned, 4> key{7, 7, 7, 7};
+  std::array<unsigned, 4> value{1, 1, 1, 1};
+  size_t next = 0, delivered = 0;
+  unsigned completed = 0;
+  auto h = t.prepare([&](ht::completion c) noexcept {
+    CHECK(c && c.submitted == next && c.delivered == next && delivered == next);
+    ++completed;
+  });
+  auto other = t.prepare([&](ht::completion c) noexcept {
+    CHECK(c && c.submitted == 13 && c.delivered == 0);
+    ++completed;
+  });
+  auto unrelated = other.bind(ht::op::set);
+  auto add = h.bind(
+      ht::op::combine, [](unsigned, bool, unsigned& n, unsigned v) noexcept { n += v; },
+      [&](auto r) {
+        CHECK(r.index == delivered && r.key == 7 && r.value == delivered);
+        ++delivered;
+      });
+  auto copy = add;
+  for (unsigned round = 0; round < 13; ++round) {
+    for (unsigned j = 0; j < width + round; ++j) {
+      auto& issue = j % 2 ? copy : add;
+      CHECK(issue(7, 1) == next++);
+    }
+    CHECK(unrelated(9, round) == round);
+    CHECK(copy(std::span<const unsigned>{}, std::span<const unsigned>{}) == next);
+    CHECK(add(key, value) == next);
+    next += key.size();
+    rejects([&] { copy(key, std::span(value).first(3)); });
+    t.maintain();
+    if (round % 3 == 0)
+      t.progress();
+  }
+  other.close();
+  CHECK(copy(7, 1) == next++);
+  h.close();
+  rejects([&] { copy(7, 1); });
+  while (t.pending())
+    t.progress();
+  CHECK(completed == 2 && t.size() == 2);
+}
+
+void reenter_binding() {
+  T t({.probe_width = 5});
+  auto h = t.prepare([](ht::completion c) noexcept { CHECK(c && c.delivered == 11); });
+  std::function<void()> retry;
+  auto get = h.bind(ht::op::get, [&](auto r) {
+    CHECK(!r.found && r.index == r.key);
+    rejects(retry);
+  });
+  retry = [&] { get(42); };
+  for (unsigned i = 0; i < 11; ++i)
+    CHECK(get(i) == i);
+  h.close();
+  while (t.pending())
+    t.progress();
+}
+
+void binding_ownership() {
+  T t;
+  unsigned completed = 0, delivered = 0;
+  auto finish = [&](ht::completion c) noexcept {
+    CHECK(c && c.submitted == 4 && c.delivered == 4);
+    ++completed;
+  };
+  auto from = t.prepare(finish);
+  std::optional<H> to;
+  struct Visitor {
+    H& original;
+    std::optional<H>& target;
+    unsigned& count;
+    Visitor(H& from, std::optional<H>& to, unsigned& n) : original(from), target(to), count(n) {}
+    Visitor(Visitor&& other) noexcept : Visitor(other.original, other.target, other.count) {
+      target.emplace(std::move(original));
+    }
+    void operator()(ht::result<unsigned, unsigned> r) {
+      CHECK(r.index < 3);
+      ++count;
+    }
+  };
+  auto first = from.bind(ht::op::get, Visitor(from, to, delivered));
+  auto second = std::move(first);
+  CHECK(first(5) == 0 && second(6) == 1);
+  second = to->bind(ht::op::get, [](auto r) { CHECK(r.index == 3); });
+  CHECK(first(7) == 2 && second(8) == 3);
+  to.reset();
+  rejects([&] { first(5); });
+  while (t.pending())
+    t.progress();
+  CHECK(delivered == 3 && completed == 1);
+  rejects([&] { second(6); });
+}
+
+// Start just below the index limit without queuing a size_t worth of
+// requests. The first wave can use the fast append and the last cannot.
+void index_limit() {
+  using namespace ht::detail;
+  constexpr auto limit = std::numeric_limits<size_t>::max();
+  Team team({.probe_width = 4}, true);
+  auto& w = team.at(0);
+  auto finish = [](ht::completion) noexcept {};
+  Listener<decltype(finish)> session(w, finish);
+  session.status.submitted = session.status.processed = limit - 7;
+  size_t seen = 0;
+  auto visit = [&](auto r) { CHECK(r.index == limit - 7 + seen++); };
+  Operation<unsigned, unsigned, ht::op::read, Silent, decltype(visit)> read(session, Silent{},
+                                                                            visit);
+  Operation<unsigned, unsigned, ht::op::traverse, Silent, decltype(visit)> scan(session, Silent{},
+                                                                                visit);
+  for (size_t i = 0; i < 6; ++i)
+    CHECK(Worker::append<false>(session, &read, i, 0) == limit - 7 + i);
+  Word keys[] = {7, 8};
+  rejects([&] { w.submit(read, Words(keys), Words{}); });
+  CHECK(Worker::append<false>(session, &read, 7, 0) == limit - 1);
+  rejects([&] { Worker::append<false>(session, &read, 8, 0); });
+  rejects([&] { w.traverse(scan); });
+  CHECK(w.submit(read, Words{}, Words{}) == limit);
+  CHECK(w.progress());
+  CHECK(seen == 7 && session.status && session.status.submitted == limit);
+}
+
 int main() {
   boundaries();
   callback_close();
   auto closed = closed_binding();
   rejects([&] { closed(1); });
   interleave();
+  for (auto width : {1u, 2u, 3u, 16u, 127u, 256u})
+    queued(width);
+  reenter_binding();
+  binding_ownership();
+  index_limit();
 }

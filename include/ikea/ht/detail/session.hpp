@@ -21,7 +21,8 @@ struct Command {
   Session& session;
   std::unique_ptr<Command> next;
   const Reply reply;
-  explicit Command(Session& s, Reply r) : session(s), reply(r) {}
+  const bool takes_values;
+  Command(Session& s, Reply r, bool values) : session(s), reply(r), takes_values(values) {}
   virtual ~Command() = default;
   // Only application of a request may cross to the owner. The producer
   // alone delivers rows and changes session accounting.
@@ -32,7 +33,13 @@ struct Command {
 
 struct Session {
   Worker& producer;
+  // Only one session on the producer may have a queued suffix. Its
+  // keys occupy [0, queued) of the producer's input column. A nonzero
+  // append_limit allows extending that suffix between worker calls.
+  Command* command = nullptr;
+  unsigned queued = 0, append_limit = 0;
   completion status;
+  size_t next_index() const noexcept { return status.submitted + queued; }
   std::unique_ptr<Command> commands;
   std::shared_ptr<Session> next;
   size_t outstanding = 0;

@@ -2,34 +2,37 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <memory>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
 #include "ht/detail/command.hpp"
 #include "ht/detail/team.hpp"
 
 namespace ikea::ht {
+template <detail::Payload Key, detail::ValueType Value>
+class table;
+
 /// A sequence of indexed submissions on one producer. Move-only.
 /// Closing ends admission. Results and completion can follow close.
 template <detail::Payload Key, detail::ValueType Value = void>
 class handle {
+  friend class table<Key, Value>;
   std::shared_ptr<detail::Session> token;
+  explicit handle(std::shared_ptr<detail::Session> s) : token(std::move(s)) {}
+
   template <class Action, class E, class F>
   auto install(E&& edit, F&& result) {
-    if (!token)
-      throw std::logic_error("binding on an empty handle");
-    token->check();
-    detail::Worker::Call guard(token->producer);
-    if constexpr (!std::is_same_v<Action, op::read> && !std::is_same_v<Action, op::traverse>)
-      if (token->producer.owner.store.frozen)
-        throw std::logic_error("cannot bind an edit on a frozen table");
     using Op = detail::Operation<Key, Value, Action, std::decay_t<E>, std::decay_t<F>>;
-    auto fresh = std::make_unique<Op>(*token, std::forward<E>(edit), std::forward<F>(result));
-    auto* p = fresh.get();
-    fresh->next = std::move(token->commands);
-    token->commands = std::move(fresh);
-    return detail::Binding<Key, Value, Op>(token, p);
+    detail::Registration pending(token, Op::writes);
+    auto fresh =
+        std::make_unique<Op>(*pending.session, std::forward<E>(edit), std::forward<F>(result));
+    auto* command = pending.attach(std::move(fresh));
+    return detail::Binding<Key, Value, Action>(std::move(pending.session), command);
   }
 
  public:
-  explicit handle(std::shared_ptr<detail::Session> s) : token(std::move(s)) {}
   handle(handle&&) = default;
   handle& operator=(handle&& other) noexcept {
     if (this != &other) {

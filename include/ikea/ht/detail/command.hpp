@@ -5,7 +5,37 @@
 #include "worker.hpp"
 
 namespace ikea::ht::detail {
+// A callable's constructor may move or close the originating handle.
+// Retain the session and exclude re-entry until the command is fully
+// constructed. Keep this admission protocol common to every visitor.
+struct Registration {
+  std::shared_ptr<Session> session;
+  Worker::Call guard;
+
+  static Worker& checked(const std::shared_ptr<Session>& s) {
+    if (!s)
+      throw std::logic_error("binding on an empty handle");
+    s->check();
+    return s->producer;
+  }
+  Registration(const std::shared_ptr<Session>& token, bool writes)
+      : session(token), guard(checked(token)) {
+    if (writes && session->producer.owner.store.frozen)
+      throw std::logic_error("cannot bind an edit on a frozen table");
+  }
+  Command* attach(std::unique_ptr<Command> op) noexcept {
+    auto* command = op.get();
+    op->next = std::move(session->commands);
+    session->commands = std::move(op);
+    return command;
+  }
+};
+
 struct Silent {};
+template <class V, class Action>
+inline constexpr bool has_operand =
+    !std::is_void_v<V> && (std::is_same_v<Action, op::assign> || std::is_same_v<Action, op::fold>);
+
 template <class K, class V, class Action, class Edit, class Result>
 class Operation final : public Command {
   [[no_unique_address]] Edit edit;
@@ -38,13 +68,15 @@ class Operation final : public Command {
     return {bits(value), true};
   }
 
+  static constexpr bool assigned = has_operand<V, Action>;
+  static constexpr bool traversal = response() == Reply::scan;
+
  public:
-  static constexpr bool assigned = !set && (std::is_same_v<Action, op::assign> || fold);
+  static constexpr bool writes = response() == Reply::receipt || response() == Reply::previous;
   template <class E, class F>
   Operation(Session& s, E&& e, F&& f)
-      : Command(s, response()), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
+      : Command(s, response(), assigned), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
 
-  static constexpr bool traversal = response() == Reply::scan;
   void apply(Owner& owner, Wave w, unsigned& done) const override {
     if constexpr (traversal) {
       std::terminate();
@@ -99,48 +131,59 @@ class Operation final : public Command {
   }
 };
 
-// The token outlives the command after completion. Check it before
-// dereferencing the worker or the callable, even for an empty span.
-template <class K, class Value, class Op>
+/// Copyable reference to a bound operation. All copies use the same
+/// callable and sequence of indices. Closing the handle invalidates
+/// submissions through every copy, including empty spans.
+template <class K, class Value, class Action>
 class Binding {
   using V = std::conditional_t<std::is_void_v<Value>, byte, Value>;
+  static constexpr bool assigned = has_operand<Value, Action>;
+  static constexpr bool traversal = std::is_same_v<Action, op::traverse>;
   std::shared_ptr<Session> token;
-  Op* op;
+  Command* op;
   size_t issue(std::span<const K> keys, std::span<const V> values) const {
     token->check();
-    if constexpr (Op::assigned)
+    if constexpr (assigned)
       if (keys.size() != values.size())
         throw std::invalid_argument("key and value counts differ");
     return token->producer.submit(*op, keys, values);
   }
 
  public:
-  Binding(const std::shared_ptr<Session>& s, Op* op) : token(s), op(op) {}
+  Binding(std::shared_ptr<Session> s, Command* op) : token(std::move(s)), op(op) {}
+  // An alias has no empty state. Moving it also leaves the source usable.
+  Binding(const Binding&) noexcept = default;
+  Binding& operator=(const Binding&) noexcept = default;
+  /// Submit a traversal. All rows use the returned index.
   size_t operator()() const
-    requires(Op::traversal)
+    requires(traversal)
   {
     token->check();
     return token->producer.traverse(*op);
   }
+  /// Queue one key and return its index within the handle.
   size_t operator()(const K& key) const
-    requires(!Op::assigned && !Op::traversal)
+    requires(!assigned && !traversal)
   {
-    token->check();
-    return token->producer.append<false>(*op, bits(key), 0);
+    return Worker::append<false>(*token, op, bits(key), 0);
   }
+  /// Submit consecutive keys and return the first index. Borrow the
+  /// keys only during this call. An empty span returns the next index.
   size_t operator()(std::span<const K> keys) const
-    requires(!Op::assigned && !Op::traversal)
+    requires(!assigned && !traversal)
   {
     return issue(keys, {});
   }
+  /// Queue one key and operand and return the request index.
   size_t operator()(const K& key, const V& value) const
-    requires(Op::assigned)
+    requires(assigned)
   {
-    token->check();
-    return token->producer.append<true>(*op, bits(key), bits(value));
+    return Worker::append<true>(*token, op, bits(key), bits(value));
   }
+  /// Submit paired columns and return the first index. The inputs are
+  /// borrowed during the call. Unequal lengths throw invalid_argument.
   size_t operator()(std::span<const K> keys, std::span<const V> values) const
-    requires(Op::assigned)
+    requires(assigned)
   {
     return issue(keys, values);
   }

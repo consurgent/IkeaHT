@@ -34,12 +34,9 @@ class InputColumn {
 // the session, but cannot retire anything borrowed by the active call.
 class alignas(64) Worker {
   Scratch input;
-  Command* command = nullptr;
-  size_t base = 0;
-  unsigned used = 0;
+  Session* partial = nullptr;
   bool entered = false;
   bool sealing = false;
-  bool operands = false;
   std::shared_ptr<Session> ready;
   Session* last = nullptr;
 
@@ -85,34 +82,39 @@ class alignas(64) Worker {
     repetition.avoided += n - kept;
     return true;
   }
-  void issue(Command& op, unsigned n, size_t index, bool assigned, bool closing = false) noexcept {
+  void issue(Command& op, unsigned n, bool closing = false) noexcept {
+    // Account for the whole accepted wave before servicing any replies.
+    // Execution failures affect processed, never the assigned indices.
+    auto& count = op.session.status.submitted;
+    size_t index = count;
+    count += n;
     if (!closing && op.reply == Reply::lookup && repetition.eligible(n) && reduce(op, n, index))
       return;
     if (port)
-      port->route(op, {input.codes, assigned ? input.values : nullptr, nullptr, n}, index,
+      port->route(op, {input.codes, op.takes_values ? input.values : nullptr, nullptr, n}, index,
                   closing ? nullptr : &owner);
     else
       local(op, input.view(n), index);
   }
   void run_pending(bool closing = false) noexcept {
-    if (used) {
-      auto mix = owner.store.mix;
-      for (unsigned i = 0; i < used; ++i)
-        input.codes[i] = mix(input.codes[i]);
-      issue(*command, used, base, operands, closing);
-      used = 0;
-      command = nullptr;
-    }
+    if (!partial)
+      return;
+    auto& s = *std::exchange(partial, nullptr);
+    auto n = std::exchange(s.queued, 0u);
+    auto mix = owner.store.mix;
+    for (unsigned i = 0; i < n; ++i)
+      input.codes[i] = mix(input.codes[i]);
+    issue(*std::exchange(s.command, nullptr), n, closing);
   }
   void publish_closed() noexcept {
-    if (command && command->session.closed)
+    if (partial && partial->closed)
       run_pending(true);
     port->publish_closed();
     sealing = false;
   }
 
   void fragment() noexcept {
-    assert(!used && scan.op);
+    assert(!partial && scan.op);
     auto& s = scan.op->session;
     if (scan.version != owner.version) {
       s.status.scan_interrupted = true;
@@ -143,14 +145,22 @@ class alignas(64) Worker {
   std::unique_ptr<Port> port;
   struct Call {
     Worker& w;
+    Call(const Call&) = delete;
     explicit Call(Worker& w) : w(w) {
       if (w.entered)
         throw std::logic_error("cannot reenter an active IkeaHT worker");
       w.entered = true;
+      if (w.partial)
+        w.partial->append_limit = 0;
     }
     ~Call() {
       if (w.sealing)
         w.publish_closed();
+      // Reopen only an admitted tail with index space for an entire
+      // wave. Its final row must take the ordinary path to issue it.
+      if (auto* s = w.partial;
+          s && !s->closed && s->status.submitted <= std::numeric_limits<size_t>::max() - w.width)
+        s->append_limit = w.width - 1;
       w.entered = false;
     }
   };
@@ -160,6 +170,7 @@ class alignas(64) Worker {
     if (s->closed)
       return;
     s->closed = true;
+    s->append_limit = 0;
     if (port) {
       if (entered)
         sealing = true;
@@ -184,7 +195,7 @@ class alignas(64) Worker {
     if (port)
       work = port->service(owner);
     else {
-      work = used || scan.op;
+      work = partial || scan.op;
       run_pending();
       if (scan.op)
         fragment();
@@ -219,10 +230,10 @@ class alignas(64) Worker {
   size_t traverse(Command& op) {
     Call guard(*this);
     auto& s = op.session;
-    if (s.status.submitted == std::numeric_limits<size_t>::max())
+    if (s.next_index() == std::numeric_limits<size_t>::max())
       throw std::length_error("submission index overflow");
-    auto index = s.status.submitted++;
     run_pending();
+    auto index = s.status.submitted++;
     if (port) {
       port->scan(op, index, owner);
       return index;
@@ -234,42 +245,45 @@ class alignas(64) Worker {
     return index;
   }
 
-  // An individual append to the current partial neither executes work
-  // nor calls user code. Leave mixing for the whole column.
+  // The token may outlive both the callable and the producer. Close
+  // revokes the limit before either can disappear. Keep construction
+  // of the one-row columns out of the ordinary append loop.
+  [[gnu::noinline]] size_t boundary(Command& op, Word key, Word value) {
+    return submit(op, Words(&key, 1), op.takes_values ? Words(&value, 1) : Words{});
+  }
   template <bool assigned>
-  size_t append(Command& op, Word key, Word operand) {
-    auto& count = op.session.status.submitted;
-    if (command == &op && !entered && used + 1 < width &&
-        count != std::numeric_limits<size_t>::max()) [[likely]] {
-      input.codes[used] = key;
+  static size_t append(Session& s, Command* const& op, Word key, Word operand) {
+    unsigned i = s.queued;
+    if (i < s.append_limit && s.command == op) [[likely]] {
+      s.producer.input.codes[i] = key;
       if constexpr (assigned)
-        input.values[used] = operand;
-      ++used;
-      return count++;
+        s.producer.input.values[i] = operand;
+      s.queued = i + 1;
+      return s.status.submitted + i;
     }
-    return submit(op, Words(&key, 1), assigned ? Words(&operand, 1) : Words{});
+    s.check();
+    return s.producer.boundary(*op, key, operand);
   }
 
   size_t submit(Command& cmd, InputColumn keys, InputColumn values) {
     Call guard(*this);
-    auto& count = cmd.session.status.submitted;
-    if (keys.size() > std::numeric_limits<size_t>::max() - count)
+    auto& s = cmd.session;
+    size_t index = s.next_index();
+    if (keys.size() > std::numeric_limits<size_t>::max() - index)
       throw std::length_error("submission index overflow");
-    size_t index = count;
-    count += keys.size();
     if (keys.empty())
       return index;
-    if (command && command != &cmd)
+    if (partial && partial->command != &cmd)
       run_pending();
     // A following submission by the scanning handle has to observe
     // the scan's position in its FIFO. Other sessions can interleave.
-    while (scan.op && &scan.op->session == &cmd.session)
+    while (scan.op && &scan.op->session == &s)
       fragment();
     auto mix = owner.store.mix;
     size_t offset = 0;
     while (offset < keys.size()) {
-      unsigned n = unsigned(std::min<size_t>(width - used, keys.size() - offset));
-      if (!used && (n == width || (port && !port->reserve_tail(owner)))) {
+      unsigned n = unsigned(std::min<size_t>(width - s.queued, keys.size() - offset));
+      if (!s.queued && (n == width || (port && !port->reserve_tail(owner)))) {
         // Only a tail kept after return needs a credit on every
         // lane. A span in hand can fill the entire mixing column.
         if (port)
@@ -279,21 +293,20 @@ class alignas(64) Worker {
           input.codes[j] = mix(input.codes[j]);
         if (!values.empty())
           values.load(input.values, offset, n);
-        issue(cmd, n, index + offset, !values.empty());
+        issue(cmd, n);
         offset += n;
         continue;
       }
-      if (!used) {
-        command = &cmd;
-        operands = !values.empty();
-        base = index + offset;
+      if (!s.queued) {
+        partial = &s;
+        s.command = &cmd;
       }
-      keys.load(input.codes + used, offset, n);
+      keys.load(input.codes + s.queued, offset, n);
       if (!values.empty())
-        values.load(input.values + used, offset, n);
+        values.load(input.values + s.queued, offset, n);
       offset += n;
-      used += n;
-      if (used == width)
+      s.queued += n;
+      if (s.queued == width)
         run_pending();
     }
     return index;
