@@ -45,11 +45,11 @@ void* operator new[](size_t n, const std::nothrow_t&) noexcept {
 void operator delete(void* p, size_t) noexcept {
   ::operator delete(p);
 }
-void operator delete[](void* p) noexcept {
-  ::operator delete(p);
+[[gnu::noinline]] void operator delete[](void* p) noexcept {
+  std::free(p);
 }
 void operator delete[](void* p, size_t) noexcept {
-  ::operator delete(p);
+  ::operator delete[](p);
 }
 void operator delete[](void* p, const std::nothrow_t&) noexcept {
   ::operator delete[](p);
@@ -200,8 +200,9 @@ void partial_handoff() {
   CHECK(t.size() == n && t.settled() && seen == n);
 }
 
-void failed_packet() {
-  ht::table<unsigned, unsigned> t({.seed = 7, .workers = 2, .box_capacity = 8, .credits = 2});
+void failed_packet(bool report, unsigned width) {
+  ht::table<unsigned, unsigned> t(
+      {.seed = 7, .probe_width = width, .workers = 2, .box_capacity = 8, .credits = 2});
   auto drain = [&] {
     while (t.pending()) {
       t.progress(1);
@@ -219,22 +220,22 @@ void failed_packet() {
   ht::completion end;
   auto edit = t.prepare([&](ht::completion c) noexcept { end = std::move(c); });
   unsigned calls = 0;
-  auto update = edit.bind(
-      ht::op::modify,
-      [&](unsigned, bool found, unsigned& value) noexcept {
-        CHECK(found);
-        value = ++calls == 1 ? 2 : ~0u;
-      },
-      [](auto r) { CHECK(!r.index && r.value == 1); });
-  for (unsigned i = 0; i < 3; ++i)
-    update(key);
+  auto change = [&](unsigned, bool found, unsigned& value) noexcept {
+    CHECK(found);
+    value = ++calls == 1 ? 2 : ~0u;
+  };
+  unsigned repeated[] = {key, key, key};
+  if (report)
+    edit.bind(ht::op::modify, change, [](auto r) { CHECK(!r.index && r.value == 1); })(repeated);
+  else
+    edit.bind(ht::op::modify, change)(repeated);
   // Another packet must see exactly the committed prefix.
   edit.bind(ht::op::get, [](auto r) { CHECK(r.found && r.index == 3 && r.value == 2); })(key);
   edit.close();
   fail_array = true;
   drain();
   CHECK(!fail_array && end.execution_error && !end.callback_error && calls == 2);
-  CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == 2);
+  CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == (report ? 2u : 1u));
 }
 
 void optional_reconstruction() {
@@ -264,6 +265,9 @@ int main() {
   interrupted_bucket();
   automatic_failure();
   partial_handoff();
-  failed_packet();
+  for (bool report : {true, false}) {
+    failed_packet(report, 8);
+    failed_packet(report, 1);  // The failing row starts a later execution turn.
+  }
   optional_reconstruction();
 }

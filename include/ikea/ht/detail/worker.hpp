@@ -60,8 +60,10 @@ class alignas(64) Worker {
         state.execution_error = std::current_exception();
     }
     state.processed += done;
-    w.size = done;
-    op.deliver(w, index);
+    if (op.reply != Reply::receipt) {
+      w.size = done;
+      op.deliver(w, index);
+    }
     if (!scan.op)
       owner.assist(std::max(1u, done));
   }
@@ -84,7 +86,7 @@ class alignas(64) Worker {
     return true;
   }
   void issue(Command& op, unsigned n, size_t index, bool assigned, bool closing = false) noexcept {
-    if (!closing && op.reading && repetition.eligible(n) && reduce(op, n, index))
+    if (!closing && op.reply == Reply::lookup && repetition.eligible(n) && reduce(op, n, index))
       return;
     if (port)
       port->route(op, {input.codes, assigned ? input.values : nullptr, nullptr, n}, index,

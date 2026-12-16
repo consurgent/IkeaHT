@@ -13,11 +13,15 @@
 namespace ikea::ht::detail {
 class Worker;
 struct Session;
+// The binding fixes the reply shape for its entire lifetime. A receipt
+// carries only the committed count and any execution error.
+enum class Reply : uint8_t { receipt, previous, lookup, scan };
+
 struct Command {
   Session& session;
   std::unique_ptr<Command> next;
-  const bool reading;
-  explicit Command(Session& s, bool read) : session(s), reading(read) {}
+  const Reply reply;
+  explicit Command(Session& s, Reply r) : session(s), reply(r) {}
   virtual ~Command() = default;
   // Only application of a request may cross to the owner. The producer
   // alone delivers rows and changes session accounting.

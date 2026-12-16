@@ -14,7 +14,7 @@ class Port {
     std::atomic<Signal> signal{Signal::free};
     Command* op = nullptr;
     unsigned count = 0, done = 0;
-    bool scan = false, again = false, interrupted = false, grouped = false;
+    bool again = false, interrupted = false, grouped = false;
     size_t index = 0;
     std::exception_ptr error;
     Word *codes, *values;
@@ -104,7 +104,7 @@ class Port {
       auto& b = lane.slots[lane.read];
       if (b.signal.load(std::memory_order_acquire) != Signal::published)
         continue;
-      if (b.scan) {
+      if (b.op->reply == Reply::scan) {
         fragment(lane, b, owner);
       } else {
         unsigned n = std::min(width, b.count - b.done), done = 0;
@@ -136,7 +136,7 @@ class Port {
         continue;
       auto& s = b.op->session;
       auto& state = s.status;
-      if (b.scan) {
+      if (b.op->reply == Reply::scan) {
         b.op->deliver(b.wave(0, b.done), b.index);
         if (b.again) {
           b.signal.store(Signal::published, std::memory_order_release);
@@ -150,7 +150,7 @@ class Port {
       } else if (b.grouped) {
         // Only nonthrowing reads are reducible. The frame takes
         // responsibility for accounting and the user callback.
-        assert(b.op->reading && b.done == b.count && !b.error);
+        assert(b.op->reply == Reply::lookup && b.done == b.count && !b.error);
         unsigned begin = 0;
         while (begin < b.done) {
           auto bits = b.tickets[begin / 64] >> (begin % 64);
@@ -174,7 +174,8 @@ class Port {
           b.error = nullptr;
         }
         state.processed += b.done;
-        b.op->deliver(b.wave(0, b.done), 0, b.positions);
+        if (b.op->reply != Reply::receipt)
+          b.op->deliver(b.wave(0, b.done), 0, b.positions);
       }
       --s.outstanding;
       if (lane.claimed-- == depth)
@@ -200,7 +201,6 @@ class Port {
     assert(b.signal.load(std::memory_order_relaxed) == Signal::free);
     b.op = &cmd;
     b.done = b.count = 0;
-    b.scan = false;
     b.grouped = false;
     ++cmd.session.outstanding;
     lane.partial = &b;
@@ -283,7 +283,6 @@ class Port {
     for (unsigned i = 0; i < peers; ++i) {
       auto& lane = send[i];
       auto& b = claim(lane, cmd, &owner);
-      b.scan = true;
       b.index = index;
       publish(lane);
     }
@@ -302,6 +301,7 @@ class Port {
     if (current && current != &cmd)
       seal();
     current = &cmd;
+    const bool indexed = cmd.reply != Reply::receipt;
     for (unsigned i = 0; i < w.size; ++i) {
       auto& lane = send[placement.owner(w.codes[i])];
       auto& b = lane.partial ? *lane.partial : claim(lane, cmd, owner);
@@ -311,7 +311,8 @@ class Port {
       b.codes[j] = w.codes[i];
       if (w.values)
         b.values[j] = w.values[i];
-      b.positions[j] = base + i;
+      if (indexed)
+        b.positions[j] = base + i;
       if (b.count == capacity) {
         publish(lane);
         if (owner)

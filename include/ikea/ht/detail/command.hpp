@@ -10,7 +10,14 @@ template <class K, class V, class Action, class Edit, class Result>
 class Operation final : public Command {
   [[no_unique_address]] Edit edit;
   [[no_unique_address]] Result visitor;
-  static constexpr bool reporting = !std::is_same_v<Result, Silent>;
+  static constexpr Reply response() {
+    if constexpr (std::is_same_v<Action, op::traverse>)
+      return Reply::scan;
+    if constexpr (std::is_same_v<Action, op::read>)
+      return Reply::lookup;
+    return std::is_same_v<Result, Silent> ? Reply::receipt : Reply::previous;
+  }
+  static constexpr bool reporting = response() != Reply::receipt;
   static constexpr bool set = std::is_void_v<V>;
   static constexpr bool fold = std::is_same_v<Action, op::fold>;
 
@@ -35,11 +42,9 @@ class Operation final : public Command {
   static constexpr bool assigned = !set && (std::is_same_v<Action, op::assign> || fold);
   template <class E, class F>
   Operation(Session& s, E&& e, F&& f)
-      : Command(s, std::is_same_v<Action, op::read>),
-        edit(std::forward<E>(e)),
-        visitor(std::forward<F>(f)) {}
+      : Command(s, response()), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
 
-  static constexpr bool traversal = std::is_same_v<Action, op::traverse>;
+  static constexpr bool traversal = response() == Reply::scan;
   void apply(Owner& owner, Wave w, unsigned& done) const override {
     if constexpr (traversal) {
       std::terminate();
