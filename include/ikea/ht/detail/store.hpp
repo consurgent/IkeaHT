@@ -14,6 +14,18 @@ inline Word random_word() {
   return (Word(random()) << 32) ^ random();
 }
 
+// A planner can observe an exception count before a removal and the
+// corresponding bin after it. Even an estimate widened to a whole word
+// cannot justify storing bits already present in the address or ctrl.
+inline Field suffix_field(Field estimate, Layout from, Layout to) {
+  Word limit = ~Word{} >> (from.shift + Layout::fp_bits);
+  unsigned delta = to.shift - from.shift;
+  if (!delta && estimate.mask <= limit)
+    return estimate;
+  auto hi = std::min(estimate.base + estimate.mask, limit);
+  return Field::pack({estimate.base >> delta, hi >> delta});
+}
+
 // One published generation for the table. The control gate serializes
 // only its initial allocation and competing plans. Nobody holds it
 // across user code, migration or a wait for another owner to progress.
@@ -89,15 +101,8 @@ class Store {
     auto layout = g.layout;
     if (n > Word(layout.groups()) * Layout::target)
       layout = layout.next();
-    auto k = g.keys.choose(g.packing.key, n);
+    auto k = suffix_field(g.keys.choose(g.packing.key, n), g.layout, layout);
     auto v = g.values.choose(g.packing.value, n, map ? 1 : 0);
-    if (layout.shift != g.layout.shift) {
-      // Reclaim the accumulated address bits. Cap spare high bits
-      // to those a mixed code could actually contain.
-      auto hi = std::min(k.base + k.mask, ~Word{} >> (g.layout.shift + Layout::fp_bits));
-      auto bits = layout.shift - g.layout.shift;
-      k = Field::pack({k.base >> bits, hi >> bits});
-    }
     if (layout.buckets == g.layout.buckets && k.base == g.packing.key.base &&
         k.bytes == g.packing.key.bytes && v.base == g.packing.value.base &&
         v.bytes == g.packing.value.bytes)

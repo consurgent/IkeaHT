@@ -1,7 +1,7 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
-#include <ikea/ht/detail/storage.hpp>
+#include <ikea/ht/detail/store.hpp>
 #include <random>
 #include <vector>
 
@@ -20,6 +20,27 @@ void nesting() {
       CHECK(next.fits(f.base) && next.fits(f.base + f.mask));
       f = next;
     }
+  }
+}
+
+void suffix_bounds() {
+  // Model an overestimate independently of the interleaving that
+  // produced it. A packed key needs at most 64 - 10 - 14 bits.
+  Layout src(1, false);
+  for (;;) {
+    auto limit = ~Word{} >> (src.shift + Layout::fp_bits);
+    auto check = [&](Layout dst) {
+      auto delta = dst.shift - src.shift;
+      for (auto range : {Range{0, ~Word{}}, Range{0, limit}, Range{limit - 259, limit}}) {
+        auto f = suffix_field(Field::pack(range), src, dst);
+        CHECK(f.bytes <= 5 && f.fits(range.lo >> delta) && f.fits(limit >> delta));
+      }
+    };
+    check(src);
+    if (src.half() && src.regions == Layout::max_regions)
+      break;
+    check(src.next());
+    src = src.next();
   }
 }
 
@@ -98,6 +119,7 @@ void pages() {
 }
 int main() {
   nesting();
+  suffix_bounds();
   population();
   yard();
   pages();
