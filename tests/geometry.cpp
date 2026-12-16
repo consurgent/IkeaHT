@@ -65,6 +65,7 @@ void collision() {
   for (bool half : {false, true}) {
     Layout layout(4, half);
     auto field = Field::pack({0, 127});
+    Overflow::Work work;
     Generation g(layout, {field, field}, 7);
     // All share a fingerprint and a bucket. More than one ctrl group
     // of records exceeds the field width as well.
@@ -72,7 +73,7 @@ void collision() {
     auto set = [&](unsigned i) {
       auto x = code(i);
       auto p = g.probe(x);
-      g.write(p, x, g.locate(p, x, p.hits()), i);
+      g.write(p, x, g.locate(p, x, p.hits()), i, work);
     };
     for (unsigned i = 0; i < 512; ++i)
       set(i);

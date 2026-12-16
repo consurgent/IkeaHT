@@ -12,8 +12,9 @@ struct Record {
   Word code, value;
 };
 
-// Only the region owner can mutate these arrays. A vacant position
-// terminates no search. A missing continuation bit does.
+// A vacant position cannot terminate a search. A missing continuation
+// bit proves this class never passed the group. Preserve those bits
+// through deletion and partial rehash.
 class Overflow {
   struct Tag {
     Word home;
@@ -23,67 +24,129 @@ class Overflow {
         tag = 1;
     }
   };
-  std::unique_ptr<BackCtrl[]> ctrl;
-  std::unique_ptr<Record[]> slots;
-  size_t groups = 0, count = 0;
 
-  void put(Record item, Tag t) noexcept {
-    auto j = t.home & (groups - 1);
-    while (true) {
-      if (auto free = ctrl[j].equal(0)) {
-        auto i = std::countr_zero(free);
-        slots[15 * j + i] = item;
-        ctrl[j].tags[i] = t.tag;
-        ++count;
-        return;
-      }
-      ctrl[j].continued |= t.bit;
-      j = (j + 1) & (groups - 1);
+ public:
+  struct Entry {
+    Record* record = nullptr;
+    uint8_t* tag = nullptr;
+    explicit operator bool() const noexcept { return record != nullptr; }
+    Record* operator->() const noexcept { return record; }
+  };
+
+ private:
+  struct Bank {
+    std::unique_ptr<BackCtrl[]> ctrl;
+    std::unique_ptr<Record[]> slots;
+    size_t groups = 0;
+    Bank() = default;
+    explicit Bank(size_t n) : groups(n) {
+      if (!n || n > std::numeric_limits<size_t>::max() / (15 * sizeof(Record)))
+        throw std::bad_array_new_length();
+      ctrl = std::make_unique<BackCtrl[]>(n);
+      slots.reset(new Record[15 * n]);
     }
-  }
-  void expand(Word salt) {
-    Overflow next;
-    next.groups = groups ? groups * 2 : 1;
-    next.ctrl = std::make_unique<BackCtrl[]>(next.groups);
-    next.slots.reset(new Record[next.groups * 15]);
-    for (size_t j = 0; j < groups; ++j) {
-      for (unsigned m = ~ctrl[j].equal(0) & 0x7fff; m; m &= m - 1) {
-        auto r = slots[15 * j + std::countr_zero(m)];
-        next.put(r, Tag(scatter(r.code ^ salt)));
+    unsigned occupied(size_t j) const { return ~ctrl[j].equal(0) & 0x7fff; }
+    Entry at(size_t j, unsigned lane) const { return {&slots[j * 15 + lane], &ctrl[j].tags[lane]}; }
+    Entry find(Word code, Tag t) const noexcept {
+      for (size_t n = 0; n < groups; ++n) {
+        auto j = (t.home + n) & (groups - 1);
+        for (unsigned m = ctrl[j].equal(t.tag); m; m &= m - 1) {
+          auto e = at(j, std::countr_zero(m));
+          if (e->code == code)
+            return e;
+        }
+        if (!(ctrl[j].continued & t.bit))
+          break;
+      }
+      return {};
+    }
+    void put(Record item, Tag t) noexcept {
+      auto j = t.home & (groups - 1);
+      while (true) {
+        if (auto free = ctrl[j].equal(0)) {
+          auto e = at(j, std::countr_zero(free));
+          *e.record = item;
+          *e.tag = t.tag;
+          return;
+        }
+        ctrl[j].continued |= t.bit;
+        j = (j + 1) & (groups - 1);
       }
     }
-    *this = std::move(next);
+  };
+  Bank current, previous;
+  size_t count = 0, cursor = 0;
+  Overflow* link = nullptr;
+
+  void advance(Word salt) noexcept {
+    auto j = cursor++;
+    for (auto m = previous.occupied(j); m; m &= m - 1) {
+      auto e = previous.at(j, std::countr_zero(m));
+      current.put(*e.record, Tag(scatter(e->code ^ salt)));
+      *e.tag = 0;
+    }
+    if (cursor == previous.groups)
+      previous = {};
   }
 
  public:
-  size_t group_count() const { return groups; }
-  unsigned occupied(size_t j) const { return ~ctrl[j].equal(0) & 0x7fff; }
-  Record& at(size_t j, unsigned i) const { return slots[15 * j + i]; }
-  size_t size() const { return count; }
-  size_t bytes() const { return groups * (sizeof(BackCtrl) + 15 * sizeof(Record)); }
-  Record* find(Word code, Word salt) const noexcept {
-    Tag t(scatter(code ^ salt));
-    for (size_t n = 0; n < groups; ++n) {
-      auto j = (t.home + n) & (groups - 1);
-      for (unsigned m = ctrl[j].equal(t.tag); m; m &= m - 1) {
-        auto* p = &slots[15 * j + std::countr_zero(m)];
-        if (p->code == code)
-          return p;
+  // Intrusive owner worklist. Each rehash is queued at most once.
+  // An insertion can finish it first. The list still unlinks it.
+  struct Work {
+    Overflow* first = nullptr;
+    void enlist(Overflow& y) noexcept {
+      if (!y.link && y.previous.groups) {
+        y.link = first ? first : &y;
+        first = &y;
       }
-      if (!(ctrl[j].continued & t.bit))
-        break;
     }
-    return nullptr;
+    bool step(Word salt) noexcept {
+      if (!first)
+        return false;
+      auto& y = *first;
+      if (y.previous.groups)
+        y.advance(salt);
+      if (!y.previous.groups) {
+        first = y.link == &y ? nullptr : y.link;
+        y.link = nullptr;
+      }
+      return true;
+    }
+  };
+
+  size_t size() const { return count; }
+  size_t group_count() const { return current.groups + previous.groups; }
+  size_t bytes() const { return group_count() * (sizeof(BackCtrl) + 15 * sizeof(Record)); }
+  unsigned occupied(size_t j) const {
+    return j < current.groups ? current.occupied(j) : previous.occupied(j - current.groups);
   }
-  void erase(Record* p) {
-    auto i = p - slots.get();
-    ctrl[i / 15].tags[i % 15] = 0;
+  Entry entry(size_t j, unsigned lane) const {
+    return j < current.groups ? current.at(j, lane) : previous.at(j - current.groups, lane);
+  }
+  Entry find(Word code, Word salt) const noexcept {
+    Tag t(scatter(code ^ salt));
+    auto e = current.find(code, t);
+    return e ? e : previous.find(code, t);
+  }
+  void erase(Entry e) noexcept {
+    *e.tag = 0;
     --count;
   }
-  void insert(Record r, Word salt) {
-    if (count == 13 * groups)
-      expand(salt);
-    put(r, Tag(scatter(r.code ^ salt)));
+  void insert(Record r, Word salt, Work& work) {
+    if (count == 13 * current.groups) {
+      // A doubling admits another 13 entries per old group. Helping
+      // by one group on every insert finishes before the next doubling.
+      assert(!previous.groups);
+      Bank fresh(current.groups ? current.groups * 2 : 1);
+      previous = std::move(current);
+      current = std::move(fresh);
+      cursor = 0;
+      work.enlist(*this);
+    }
+    if (previous.groups)
+      advance(salt);
+    current.put(r, Tag(scatter(r.code ^ salt)));
+    ++count;
   }
 };
 }  // namespace ikea::ht::detail

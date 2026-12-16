@@ -51,7 +51,8 @@ struct Cursor {
         lane = unsigned(std::countr_zero(mask));
         if (count == limit)
           return false;
-        out.row(count++, front ? g.decode(region, bucket, lane) : back.at(group - buckets, lane));
+        out.row(count++,
+                front ? g.decode(region, bucket, lane) : *back.entry(group - buckets, lane).record);
       }
       lane = 0;
       if (++group == buckets + back.group_count()) {
@@ -158,15 +159,14 @@ class Writer {
   // Ambiguous locations and unexpected membership use the same exact
   // operation. A modifier runs once, even if publishing its result fails.
   template <class Edit>
-  [[gnu::noinline]] static Answer exact(Generation& g, Wave w, unsigned i, size_t& count,
-                                        Edit& edit) {
+  [[gnu::noinline]] Answer exact(Generation& g, Wave w, unsigned i, size_t& count, Edit& edit) {
     auto code = w.codes[i];
     auto p = g.probe(code);
     auto pos = g.locate(p, code, p.hits());
     auto before = g.before(p, pos);
     auto after = edit(i, before);
     if (after.found)
-      g.write(p, code, pos, after.value);
+      g.write(p, code, pos, after.value, work);
     else
       g.erase(p, code, pos);
     count += int(after.found) - int(pos.found());
@@ -174,6 +174,7 @@ class Writer {
   }
 
  public:
+  Overflow::Work work;
   template <bool report, class Edit>
   void write(Generation& g, Wave w, size_t& count, unsigned& done, Edit edit) {
     Probes probes;
@@ -205,7 +206,7 @@ class Writer {
         if (after.found && fmt.value.fits(after.value)) [[likely]]
           fmt.update(slot, after.value);
         else if (after.found)
-          g.write(p, w.codes[i], {lane}, after.value);
+          g.write(p, w.codes[i], {lane}, after.value, work);
         else {
           p.ctrl->erase(lane);
           --count;
@@ -220,7 +221,7 @@ class Writer {
             fmt.write(p.slot(j, fmt), p.suffix(), after.value);
             p.ctrl->publish(j, p.q);
           } else
-            g.write(p, w.codes[i], {}, after.value);
+            g.write(p, w.codes[i], {}, after.value, work);
           ++count;
         }
       } else {

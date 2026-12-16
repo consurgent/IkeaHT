@@ -25,8 +25,10 @@ void walk(unsigned n, unsigned width, bool frozen) {
   fill.close();
   while (t.pending())
     t.progress();
-  if (frozen)
+  if (frozen) {
+    while (t.maintain()) {}
     CHECK(t.freeze());
+  }
   std::vector<unsigned> visits(n);
   ht::completion end;
   auto h = t.prepare([&](ht::completion c) noexcept { end = c; });

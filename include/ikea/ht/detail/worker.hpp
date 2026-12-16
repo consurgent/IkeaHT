@@ -99,6 +99,8 @@ struct Store {
       s.storage_bytes = g.front_bytes() + s.overflow_bytes + sizeof(g);
       s.key_bytes = g.packing.key.bytes;
       s.value_bytes = g.packing.value.bytes;
+      s.key_exceptions = g.keys.exceptions();
+      s.value_exceptions = g.values.exceptions();
     }
     return s;
   }
@@ -134,6 +136,8 @@ class alignas(64) Worker {
     state.processed += done;
     w.size = done;
     op.deliver(w, index);
+    if (writer.work.first && !scan.op)
+      advance();
   }
 
   void run_pending() noexcept {
@@ -201,6 +205,14 @@ class alignas(64) Worker {
 
   bool active() const { return entered; }
 
+  bool advance() noexcept {
+    if (scan.op || !writer.work.first)
+      return false;
+    ++version;
+    for (unsigned n = 0; n < 8 && writer.work.step(store.salt); ++n) {}
+    return true;
+  }
+
   bool progress() {
     Call guard(*this);
     bool work = used || scan.op;
@@ -220,7 +232,7 @@ class alignas(64) Worker {
       store.sessions.fetch_sub(1, std::memory_order_release);
       return true;
     }
-    return work;
+    return advance() || work;
   }
 
   size_t traverse(Command& op) {

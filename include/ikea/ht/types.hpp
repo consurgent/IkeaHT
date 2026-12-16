@@ -46,6 +46,7 @@ struct result<Key, void> {
 struct statistics {
   std::size_t storage_bytes = 0, ctrl_bytes = 0, overflow_bytes = 0, overflow_entries = 0;
   std::size_t capacity = 0, worker_bytes = 0;
+  std::size_t key_exceptions = 0, value_exceptions = 0;
   unsigned key_bytes = 0, value_bytes = 0;
   std::size_t bytes() const noexcept { return storage_bytes + worker_bytes; }
 };

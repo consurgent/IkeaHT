@@ -37,6 +37,10 @@ int main() {
   CHECK(!t.freeze(n));
   while (t.pending())
     t.progress();
+  if (!t.settled())
+    CHECK(!t.freeze(n));
+  while (t.maintain()) {}
+  CHECK(t.settled());
   auto before = t.stats();
   CHECK(t.freeze(n) && t.freeze(n) && !t.freeze(1));
   CHECK(t.frozen() && t.workers() == n);

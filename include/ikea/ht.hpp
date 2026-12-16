@@ -117,7 +117,7 @@ class table {
       throw std::invalid_argument("freeze needs at least one reader");
     if (store.frozen)
       return workers() == readers;
-    if (pending())
+    if (pending() || !settled())
       return false;
     for (auto& worker : team)
       if (worker.active())
@@ -145,6 +145,21 @@ class table {
   }
   /// Drive a pending wave and at most one completion. Return whether this did work.
   bool progress(unsigned worker = 0) { return team.at(worker).progress(); }
+  /// Assist a bounded amount of storage work on this worker. Returns
+  /// whether it did work. Drive all workers to settle a table.
+  bool maintain(unsigned worker = 0) {
+    auto& w = team.at(worker);
+    detail::Worker::Call guard(w);
+    return w.advance();
+  }
+  /// At a quiescent boundary, check for unfinished storage work.
+  /// Completion of every session does not imply settlement.
+  bool settled() const noexcept {
+    for (auto& w : team)
+      if (w.writer.work.first)
+        return false;
+    return true;
+  }
   /// All open or completing sessions. Coordinate producer startup before using
   /// zero as a team exit condition. A frozen reader can finish independently.
   std::size_t pending() const noexcept { return store.sessions.load(std::memory_order_acquire); }

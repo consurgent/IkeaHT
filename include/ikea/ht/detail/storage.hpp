@@ -5,7 +5,9 @@
 #include <memory>
 #include <span>
 
+#include "census.hpp"
 #include "overflow.hpp"
+#include "pages.hpp"
 
 namespace ikea::ht::detail {
 using Words = std::span<const Word>;
@@ -61,7 +63,7 @@ struct Probe {
 struct Position {
   static constexpr unsigned absent = Layout::lanes;
   unsigned lane = absent;
-  Record* back = nullptr;
+  Overflow::Entry back{};
   bool found() const { return lane != absent || back; }
 };
 
@@ -70,17 +72,21 @@ struct Position {
 class Generation {
   static constexpr size_t guard = 64;
   size_t slot_bytes() const {
-    return layout.groups() * Layout::lanes * packing.stride + guard * layout.regions;
+    Word n = Word(layout.groups()) * Layout::lanes * packing.stride + guard * layout.regions;
+    if (n > std::numeric_limits<size_t>::max())
+      throw std::bad_array_new_length();
+    return size_t(n);
   }
 
  public:
   const Layout layout;
   const Packing packing;
   const Word salt;
+  Census keys, values;
 
  private:
-  std::unique_ptr<Ctrl[]> ctrl;
-  std::unique_ptr<byte[]> slots;
+  Pages<Ctrl> ctrl;
+  Pages<byte> slots;
   std::unique_ptr<Overflow[]> backs;
 
  public:
@@ -88,8 +94,8 @@ class Generation {
       : layout(g),
         packing(fmt),
         salt(salt),
-        ctrl(std::make_unique<Ctrl[]>(layout.groups())),
-        slots(std::make_unique<byte[]>(slot_bytes())),
+        ctrl(layout.groups()),
+        slots(slot_bytes()),
         backs(std::make_unique<Overflow[]>(layout.regions)) {}
   size_t front_bytes() const {
     return layout.groups() * sizeof(Ctrl) + slot_bytes() + sizeof(Overflow) * layout.regions;
@@ -101,14 +107,14 @@ class Generation {
   Record decode(unsigned region, unsigned bucket, unsigned lane) const {
     auto fp = Ctrl::fp(ctrl[bucket].lanes[lane]);
     auto* slot =
-        slots.get() + (size_t(bucket) * Layout::lanes + lane) * packing.stride + region * guard;
+        slots.data() + (size_t(bucket) * Layout::lanes + lane) * packing.stride + region * guard;
     return {layout.code(bucket, fp, packing.suffix(slot)), packing.read(slot)};
   }
 
   Probe probe(Word code) const {
     unsigned bucket = layout.bucket(code);
     auto offset = size_t(bucket) * Layout::lanes * packing.stride + layout.region(code) * guard;
-    return {ctrl.get() + bucket, slots.get() + offset, code >> layout.shift};
+    return {ctrl.data() + bucket, slots.data() + offset, code >> layout.shift};
   }
 
   // This is the only multi-candidate search. A false fingerprint
@@ -137,16 +143,19 @@ class Generation {
   }
 
   void erase(Probe p, Word code, Position pos) {
-    if (pos.back)
+    if (pos.back) {
+      keys.change(packing.key, p.suffix(), packing.key.base);
+      values.change(packing.value, pos.back->value, packing.value.base);
       overflow(code).erase(pos.back);
-    else if (pos.found())
+    } else if (pos.found())
       p.ctrl->erase(pos.lane);
   }
 
   // Commit only after the last operation that can fail. The previous
   // location stays authoritative through any back-yard allocation.
-  void write(Probe p, Word code, Position pos, Word value) {
+  void write(Probe p, Word code, Position pos, Word value, Overflow::Work& work) {
     if (pos.back) {
+      values.change(packing.value, pos.back->value, value);
       pos.back->value = value;
       return;
     }
@@ -162,7 +171,9 @@ class Generation {
         return;
       }
     }
-    overflow(code).insert({code, value}, salt);
+    overflow(code).insert({code, value}, salt, work);
+    keys.change(packing.key, packing.key.base, p.suffix());
+    values.change(packing.value, packing.value.base, value);
     p.ctrl->mark(p.q);
     if (pos.found())
       p.ctrl->erase(pos.lane);
