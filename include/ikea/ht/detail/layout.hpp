@@ -147,7 +147,9 @@ struct Assignment {
   unsigned workers, period;
   unsigned owner(Word code) const {
     auto stripe = unsigned(code >> Layout::region_bits) & (period - 1);
-    return unsigned(Word(stripe) * workers / period);
+    // The period is the region count of a generation, always a power
+    // of two. The team size itself need not be a power of two.
+    return unsigned((Word(stripe) * workers) >> std::countr_zero(period));
   }
   unsigned boundary(unsigned worker) const {
     return unsigned((Word(worker) * period + workers - 1) / workers);

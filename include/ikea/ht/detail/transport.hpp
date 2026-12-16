@@ -1,0 +1,275 @@
+// Copyright 2026 Ashton Six
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include "session.hpp"
+
+namespace ikea::ht::detail {
+// A lane has exactly one producer and one owner. Only the signal is
+// shared while a box is in flight. Its payload, command and accounting
+// cross together in both directions. The producer owns the backing arrays.
+class Port {
+  enum class Signal : uint8_t { free, published, replied };
+  struct alignas(64) Box {
+    std::atomic<Signal> signal{Signal::free};
+    Command* op = nullptr;
+    unsigned count = 0, done = 0;
+    bool scan = false, again = false, interrupted = false;
+    size_t index = 0;
+    std::exception_ptr error;
+    Word *codes, *values;
+    size_t* positions;
+    uint8_t* found;
+    Wave wave(unsigned start, unsigned rows) const {
+      return {codes + start, values + start, found + start, rows};
+    }
+    void row(unsigned j, Record x) {
+      codes[j] = x.code;
+      values[j] = x.value;
+      found[j] = true;
+    }
+  };
+
+  struct Sender {
+    Box* slots;
+    Box* partial = nullptr;
+    unsigned write = 0, read = 0, claimed = 0;
+  };
+  struct Receiver {
+    Box* slots;
+    unsigned read = 0;
+    Word version = 0;
+    Cursor cursor;
+  };
+  const unsigned peers, capacity, depth, width;
+  const Assignment placement;
+  std::unique_ptr<Sender[]> send;
+  std::unique_ptr<Receiver[]> receive;
+  std::unique_ptr<Box[]> boxes;
+  std::unique_ptr<Word[]> data;
+  std::unique_ptr<size_t[]> indices;
+  std::unique_ptr<uint8_t[]> answers;
+  unsigned incoming = 0, outgoing = 0, scans = 0, full = 0;
+  Command* current = nullptr;
+
+  static void advance(unsigned& i, unsigned n) noexcept {
+    if (++i == n)
+      i = 0;
+  }
+
+  void publish(Sender& lane) noexcept {
+    auto& box = *lane.partial;
+    lane.partial = nullptr;
+    advance(lane.write, depth);
+    ++sent;
+    box.signal.store(Signal::published, std::memory_order_release);
+  }
+  void seal() noexcept {
+    for (unsigned i = 0; i < peers; ++i)
+      if (send[i].partial)
+        publish(send[i]);
+    current = nullptr;
+  }
+
+  // A scan reuses the head credit for each fragment. Neither end
+  // advances its cursor until the final reply has passed that end.
+  void fragment(Receiver& lane, Box& b, Owner& owner) noexcept {
+    if (!b.again) {
+      lane.cursor = {};
+      lane.version = owner.begin_scan();
+      ++scans;
+    }
+    b.done = 0;
+    b.interrupted = lane.version != owner.version;
+    b.again = !b.interrupted && !owner.traverse(lane.cursor, b, b.done, std::min(capacity, width));
+    if (!b.again)
+      --scans;
+  }
+
+  bool execute(Owner& owner) noexcept {
+    for (unsigned i = 0; i < peers; ++i) {
+      auto& lane = receive[incoming];
+      advance(incoming, peers);
+      auto& b = lane.slots[lane.read];
+      if (b.signal.load(std::memory_order_acquire) != Signal::published)
+        continue;
+      if (b.scan) {
+        fragment(lane, b, owner);
+      } else {
+        unsigned n = std::min(width, b.count - b.done), done = 0;
+        try {
+          b.op->apply(owner, b.wave(b.done, n), done);
+        } catch (...) {
+          b.error = std::current_exception();
+        }
+        b.done += done;
+        if (!scans)
+          owner.assist(std::max(1u, done));
+        if (b.done < b.count && !b.error)
+          return true;
+      }
+      if (!b.again)
+        advance(lane.read, depth);
+      b.signal.store(Signal::replied, std::memory_order_release);
+      return true;
+    }
+    return false;
+  }
+
+  bool deliver() noexcept {
+    for (unsigned i = 0; i < peers; ++i) {
+      auto& lane = send[outgoing];
+      advance(outgoing, peers);
+      auto& b = lane.slots[lane.read];
+      if (b.signal.load(std::memory_order_acquire) != Signal::replied)
+        continue;
+      auto& s = b.op->session;
+      auto& state = s.status;
+      if (b.scan) {
+        b.op->deliver(b.wave(0, b.done), b.index);
+        if (b.again) {
+          b.signal.store(Signal::published, std::memory_order_release);
+          return true;
+        }
+        s.interrupted |= b.interrupted;
+        if (!--s.scanning) {
+          state.scan_interrupted |= s.interrupted;
+          state.processed += !s.interrupted;
+        }
+      } else {
+        if (b.error) {
+          if (!state.execution_error)
+            state.execution_error = b.error;
+          b.error = nullptr;
+        }
+        state.processed += b.done;
+        b.op->deliver(b.wave(0, b.done), 0, b.positions);
+      }
+      --s.outstanding;
+      if (lane.claimed-- == depth)
+        --full;
+      advance(lane.read, depth);
+      b.signal.store(Signal::free, std::memory_order_relaxed);
+      return true;
+    }
+    return false;
+  }
+
+  Box& claim(Sender& lane, Command& cmd, Owner* owner) noexcept {
+    auto& b = lane.slots[lane.write];
+    if (lane.claimed == depth) {
+      assert(owner);
+      ++waits;
+      do {
+        service(*owner);
+      } while (lane.claimed == depth);
+    }
+    if (++lane.claimed == depth)
+      ++full;
+    assert(b.signal.load(std::memory_order_relaxed) == Signal::free);
+    b.op = &cmd;
+    b.done = b.count = 0;
+    b.scan = false;
+    ++cmd.session.outstanding;
+    lane.partial = &b;
+    return b;
+  }
+
+ public:
+  size_t sent = 0, waits = 0;
+  static size_t charge(unsigned n, unsigned rows, unsigned credits, size_t budget) {
+    if (!n || !rows || rows > wave_limit || credits < 2)
+      throw std::invalid_argument(
+          "a team needs workers, 1 to 256 rows per box and at least two credits");
+    if (n == 1)
+      return 0;
+    size_t box = sizeof(Box) + rows * (2 * sizeof(Word) + sizeof(size_t) + 1);
+    auto limit = budget / n;
+    constexpr size_t ends = sizeof(Sender) + sizeof(Receiver);
+    if (limit < sizeof(Port) || (limit - sizeof(Port)) / n < ends ||
+        ((limit - sizeof(Port)) / n - ends) / box < credits)
+      throw std::length_error("team exceeds its transport budget");
+    return sizeof(Port) + n * (ends + credits * box);
+  }
+  Port(Assignment a, unsigned rows, unsigned credits, unsigned probes)
+      : peers(a.workers),
+        capacity(rows),
+        depth(credits),
+        width(probes),
+        placement(a),
+        send(new Sender[peers]),
+        receive(new Receiver[peers]),
+        boxes(new Box[size_t(peers) * depth]),
+        data(new Word[size_t(peers) * depth * capacity * 2]),
+        indices(new size_t[size_t(peers) * depth * capacity]),
+        answers(new uint8_t[size_t(peers) * depth * capacity]) {
+    for (unsigned i = 0; i < peers; ++i) {
+      send[i].slots = boxes.get() + size_t(i) * depth;
+      for (unsigned j = 0; j < depth; ++j) {
+        auto& b = send[i].slots[j];
+        size_t k = (size_t(i) * depth + j) * capacity;
+        b.codes = data.get() + 2 * k;
+        b.values = b.codes + capacity;
+        b.positions = indices.get() + k;
+        b.found = answers.get() + k;
+      }
+    }
+  }
+  void connect(unsigned source, Port& producer, unsigned dest) noexcept {
+    receive[source].slots = producer.send[dest].slots;
+  }
+  bool scanning() const noexcept { return scans != 0; }
+  // Up to B unassigned rows can fill a partial and start at most one
+  // further box per lane. Only this producer can consume that credit.
+  // When the guarantee would stall, route to actual destinations only.
+  bool reserve_tail(Owner& owner) noexcept {
+    if (full)
+      service(owner);
+    return !full;
+  }
+  void publish_closed() noexcept {
+    if (current && current->session.closed)
+      seal();
+  }
+  bool service(Owner& owner) noexcept {
+    // Always give both directions a turn, including during backpressure.
+    bool work = execute(owner);
+    return deliver() || work;
+  }
+  void scan(Command& cmd, size_t index, Owner& owner) noexcept {
+    if (current)
+      seal();
+    auto& s = cmd.session;
+    while (s.scanning)
+      service(owner);
+    s.interrupted = false;
+    s.scanning = peers;
+    for (unsigned i = 0; i < peers; ++i) {
+      auto& lane = send[i];
+      auto& b = claim(lane, cmd, &owner);
+      b.scan = true;
+      b.index = index;
+      publish(lane);
+    }
+  }
+  void route(Command& cmd, Wave w, size_t base, Owner* owner) noexcept {
+    if (current && current != &cmd)
+      seal();
+    current = &cmd;
+    for (unsigned i = 0; i < w.size; ++i) {
+      auto& lane = send[placement.owner(w.codes[i])];
+      auto& b = lane.partial ? *lane.partial : claim(lane, cmd, owner);
+      auto j = b.count++;
+      b.codes[j] = w.codes[i];
+      if (w.values)
+        b.values[j] = w.values[i];
+      b.positions[j] = base + i;
+      if (b.count == capacity) {
+        publish(lane);
+        if (owner)
+          service(*owner);
+      }
+    }
+  }
+};
+}  // namespace ikea::ht::detail

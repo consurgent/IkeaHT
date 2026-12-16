@@ -1,0 +1,129 @@
+// Copyright 2026 Ashton Six
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <vector>
+
+#include "worker.hpp"
+
+namespace ikea::ht::detail {
+// Change authority only at an externally synchronized boundary. Construct
+// everything that can throw before transferring rehashes and frontier acks.
+class Team {
+  const unsigned capacity, credits, width;
+  const size_t budget;
+  size_t charge = 0, old_charge = 0;
+  std::vector<Worker> workers, retiring;
+  void install(unsigned count, bool freeze) {
+    auto period = store.period();
+    if (!store.current && !freeze)
+      period = std::max(period, std::bit_ceil(count));
+    Assignment next{freeze ? 1u : count, period};
+    auto per = Port::charge(next.workers, capacity, credits, budget);
+    std::vector<Worker> incoming;
+    incoming.reserve(count);
+    for (unsigned i = 0; i < count; ++i) {
+      incoming.emplace_back(store, per ? capacity : width, freeze ? Stripes{} : Stripes(next, i));
+      if (per)
+        incoming.back().port = std::make_unique<Port>(next, capacity, credits, width);
+    }
+    if (per)
+      for (unsigned dst = 0; dst < count; ++dst)
+        for (unsigned src = 0; src < count; ++src)
+          incoming[dst].port->connect(src, *incoming[src].port, dst);
+    for (auto& w : workers)
+      w.owner.rehashes().transfer([&](unsigned region) -> Overflow::Work& {
+        return incoming[next.owner(Word(region) << Layout::region_bits)].owner.rehashes();
+      });
+    if (!store.current && period != store.initial.regions)
+      store.initial = Layout(period, false);
+    if (store.current && store.current->source)
+      store.current->participants.store(count, std::memory_order_relaxed);
+    store.assignment = next;
+    store.frozen = freeze;
+    if (charge) {
+      retiring.swap(workers);
+      old_charge = charge;
+    }
+    workers.swap(incoming);
+    charge = per;
+  }
+
+  bool idle() const noexcept {
+    if (store.sessions.load(std::memory_order_acquire) || !retiring.empty())
+      return false;
+    for (auto& w : workers)
+      if (w.active())
+        return false;
+    return true;
+  }
+
+ public:
+  Store store;
+  explicit Team(config c, bool map)
+      : capacity(c.box_capacity),
+        credits(c.credits),
+        width(c.probe_width),
+        budget(c.transport_budget),
+        store(c, map) {
+    if (!width || width > wave_limit)
+      throw std::invalid_argument("probe_width must be between 1 and 256");
+    install(c.workers, false);
+  }
+  unsigned count() const noexcept { return unsigned(workers.size()); }
+  Worker& at(unsigned i) { return workers.at(i); }
+  bool freeze(unsigned readers) {
+    if (!readers)
+      throw std::invalid_argument("freeze needs at least one reader");
+    if (store.frozen)
+      return count() == readers;
+    if (!idle() || !settled())
+      return false;
+    install(readers, true);
+    return true;
+  }
+  bool resize(unsigned n) {
+    if (!n || n > Layout::max_regions)
+      throw std::invalid_argument("unsupported shard count");
+    if (store.frozen || !idle() || (store.current && n > store.period()))
+      return false;
+    if (count() != n)
+      install(n, false);
+    return true;
+  }
+  bool settled() const noexcept {
+    if (!retiring.empty())
+      return false;
+    if (store.current && (store.current->source || Store::pressure(*store.current)))
+      return false;
+    for (auto& w : workers)
+      if (w.owner.busy())
+        return false;
+    return true;
+  }
+  // No detached worker can own a live session. Drop at most one row
+  // of the old transport per turn, exclusively on worker zero.
+  bool retire(unsigned i) noexcept {
+    if (i || retiring.empty())
+      return false;
+    retiring.pop_back();
+    if (retiring.empty())
+      std::vector<Worker>().swap(retiring);
+    return true;
+  }
+  statistics stats() const {
+    auto s = store.stats();
+    for (auto& w : workers) {
+      s.stalled_workers += bool(w.owner.maintenance_error);
+      if (w.port) {
+        s.boxes += w.port->sent;
+        s.waits += w.port->waits;
+      }
+    }
+    s.transport_bytes = charge * workers.size();
+    s.retiring_transport_bytes = old_charge * retiring.size();
+    s.worker_bytes = sizeof(*this) + sizeof(Worker) * (workers.capacity() + retiring.capacity());
+    return s;
+  }
+};
+}  // namespace ikea::ht::detail

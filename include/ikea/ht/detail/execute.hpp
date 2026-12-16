@@ -38,8 +38,7 @@ struct Cursor {
   size_t group = 0;
   unsigned lane = 0;
   bool second = false;
-  template <unsigned n>
-  bool read(const Generation& g, Stripes owned, Columns<n>& out, unsigned& count, unsigned limit) {
+  bool read(const Generation& g, Stripes owned, auto& out, unsigned& count, unsigned limit) {
     auto buckets = g.layout.buckets;
     region = std::max(region, owned.first);
     unsigned groups = 64;
@@ -159,6 +158,27 @@ class Reader {
   }
 };
 
+// Assignment and erasure have one representation for every payload.
+// Only the ordinary, settled commit loop needs to inline user edits.
+// The shared migration and correction paths borrow the same callable.
+struct AssignmentEdit {
+  const Word* values;
+  Answer operator()(unsigned i, Answer) const noexcept { return {values ? values[i] : 0, true}; }
+};
+struct Erasure {
+  Answer operator()(unsigned, Answer) const noexcept { return {}; }
+};
+struct UserEdit {
+  const void* object;
+  Answer (*call)(const void*, unsigned, Answer) noexcept;
+  template <class F>
+  UserEdit(const F& f)
+      : object(&f), call([](const void* ctx, unsigned i, Answer a) noexcept {
+          return (*static_cast<const F*>(ctx))(i, a);
+        }) {}
+  Answer operator()(unsigned i, Answer a) const noexcept { return call(object, i, a); }
+};
+
 // Address prediction is separate from ordered commit. No function is
 // invoked and no membership is assumed before its place in the stream.
 class Writer {
@@ -166,9 +186,8 @@ class Writer {
 
   // Ambiguous locations and unexpected membership use the same exact
   // operation. A modifier runs once, even if publishing its result fails.
-  template <class Edit>
   [[gnu::noinline]] Answer exact(Generation::Change& here, Generation::Change* residual, Wave w,
-                                 unsigned i, Edit& edit) {
+                                 unsigned i, UserEdit edit) {
     auto code = w.codes[i];
     auto& g = here.generation;
     auto p = g.probe(code);

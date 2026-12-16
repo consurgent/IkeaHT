@@ -14,6 +14,13 @@ struct config {
   std::uint64_t seed = 0;
   /// Maximum simultaneous probes. Affects execution, not submission.
   unsigned probe_width = 256;
+  /// Mutable owners, each driven by one application worker. A single
+  /// worker routes locally and allocates no transport.
+  unsigned workers = 1;
+  /// Rows per box and credits per (producer, owner) pair.
+  unsigned box_capacity = 128, credits = 4;
+  /// Upper bound on requested transport bytes for each mutable team.
+  std::size_t transport_budget = std::size_t{256} << 20;
 };
 
 struct completion {
@@ -46,12 +53,16 @@ struct result<Key, void> {
 struct statistics {
   std::size_t storage_bytes = 0, ctrl_bytes = 0, overflow_bytes = 0, overflow_entries = 0;
   std::size_t capacity = 0, worker_bytes = 0;
+  std::size_t transport_bytes = 0, retiring_transport_bytes = 0;
+  std::size_t boxes = 0, waits = 0;
   std::size_t key_exceptions = 0, value_exceptions = 0;
   std::size_t source_entries = 0;
   unsigned regions = 0, stalled_workers = 0;
   bool half = false, migrating = false;
   unsigned key_bytes = 0, value_bytes = 0;
-  std::size_t bytes() const noexcept { return storage_bytes + worker_bytes; }
+  std::size_t bytes() const noexcept {
+    return storage_bytes + worker_bytes + transport_bytes + retiring_transport_bytes;
+  }
 };
 
 namespace op {

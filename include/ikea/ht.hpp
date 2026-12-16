@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <vector>
-
 #include "ht/detail/command.hpp"
+#include "ht/detail/team.hpp"
 
 namespace ikea::ht {
 /// A sequence of indexed submissions on one producer. Move-only.
@@ -86,19 +85,10 @@ class handle {
 /// A fixed-width dictionary. Keep the table alive through all completions.
 template <detail::Payload Key, detail::ValueType Value = void>
 class table {
-  detail::Store store;
-  std::vector<detail::Worker> team;
-
-  void install(unsigned n, unsigned width) {
-    std::vector<detail::Worker> next;
-    next.reserve(n);
-    for (unsigned i = 0; i < n; ++i)
-      next.emplace_back(store, width);
-    team.swap(next);
-  }
+  detail::Team team;
 
  public:
-  explicit table(config c = {}) : store(c, !std::is_void_v<Value>) { install(1, c.probe_width); }
+  explicit table(config c = {}) : team(c, !std::is_void_v<Value>) {}
   table(const table&) = delete;
   table& operator=(const table&) = delete;
   ~table() {
@@ -106,27 +96,24 @@ class table {
       std::terminate();
   }
   /// Number of independent contexts. Only one thread may drive each context.
-  unsigned workers() const noexcept { return unsigned(team.size()); }
+  unsigned workers() const noexcept { return team.count(); }
   /// True after an irreversible transition to read-only access.
-  bool frozen() const noexcept { return store.frozen; }
-  /// At an externally synchronized boundary, replace the mutable worker
-  /// with direct readers of the settled table. A busy table returns false.
+  bool frozen() const noexcept { return team.store.frozen; }
+  /// At a synchronized boundary replace a drained, settled mutable team
+  /// with direct readers. A busy table returns false. Worker zero retires
+  /// any detached transport incrementally through progress or maintain.
   /// Allocation failure leaves the table unchanged. No entries are copied.
-  bool freeze(unsigned readers = 1) {
-    if (!readers)
-      throw std::invalid_argument("freeze needs at least one reader");
-    if (store.frozen)
-      return workers() == readers;
-    if (pending() || !settled())
-      return false;
-    for (auto& worker : team)
-      if (worker.active())
-        return false;
-    if (readers != workers())
-      install(readers, team.front().width);
-    store.frozen = true;
-    return true;
+  bool freeze(unsigned readers = 1) { return team.freeze(readers); }
+  /// Maximum mutable owners on the current storage, including any
+  /// migrating source. Before first allocation the reservation can grow.
+  unsigned max_shards() const noexcept {
+    return team.store.current ? team.store.period() : detail::Layout::max_regions;
   }
+  /// Reassign existing region families between calls on all workers.
+  /// Requires no live session, detached team or frozen readers. Returns
+  /// false on those conflicts or above max_shards(). No entries move.
+  /// On allocation failure the old team and its progress remain intact.
+  bool resize_shards(unsigned n) { return team.resize(n); }
   /// Own the nonthrowing completion until the last accepted request is accounted for.
   template <class F>
   handle<Key, Value> prepare(F&& finish) {
@@ -140,40 +127,34 @@ class table {
     auto& worker = team.at(index);
     detail::Worker::Call guard(worker);
     auto s = std::make_shared<detail::Listener<std::decay_t<F>>>(worker, std::forward<F>(finish));
-    store.sessions.fetch_add(1, std::memory_order_relaxed);
+    team.store.sessions.fetch_add(1, std::memory_order_relaxed);
     return handle<Key, Value>(std::move(s));
   }
-  /// Drive a pending wave and at most one completion. Return whether this did work.
-  bool progress(unsigned worker = 0) { return team.at(worker).progress(); }
+  /// Drive one owner turn, one reply and at most one completion. Return
+  /// whether this did work. Keep driving every mutable worker until
+  /// submission has ended everywhere and no sessions remain.
+  bool progress(unsigned worker = 0) {
+    bool work = team.at(worker).progress();
+    return team.retire(worker) || work;
+  }
   /// Assist a bounded amount of storage work on this worker. Returns
   /// whether it did work. Drive all workers to settle a table.
   bool maintain(unsigned worker = 0) {
     auto& w = team.at(worker);
     detail::Worker::Call guard(w);
-    return w.maintain();
+    return team.retire(worker) || w.maintain();
   }
   /// At a quiescent boundary, check for unfinished storage work.
   /// Completion of every session does not imply settlement.
-  bool settled() const noexcept {
-    if (store.current && (store.current->source || detail::Store::pressure(*store.current)))
-      return false;
-    for (auto& w : team)
-      if (w.owner.busy())
-        return false;
-    return true;
-  }
+  bool settled() const noexcept { return team.settled(); }
   /// All open or completing sessions. Coordinate producer startup before using
   /// zero as a team exit condition. A frozen reader can finish independently.
-  std::size_t pending() const noexcept { return store.sessions.load(std::memory_order_acquire); }
-  /// Committed entries. Inspect at a quiescent boundary or after freezing.
-  std::size_t size() const noexcept { return store.size(); }
-  /// Quiescent requested bytes. Includes worker scratch, excludes user callbacks.
-  statistics stats() const {
-    auto s = store.stats();
-    for (auto& w : team)
-      s.stalled_workers += bool(w.owner.maintenance_error);
-    s.worker_bytes = sizeof(*this) + sizeof(detail::Worker) * team.capacity();
-    return s;
+  std::size_t pending() const noexcept {
+    return team.store.sessions.load(std::memory_order_acquire);
   }
+  /// Committed entries. Inspect at a quiescent boundary or after freezing.
+  std::size_t size() const noexcept { return team.store.size(); }
+  /// Quiescent requested bytes. Includes worker scratch, excludes user callbacks.
+  statistics stats() const { return team.stats(); }
 };
 }  // namespace ikea::ht

@@ -77,6 +77,7 @@ class Overflow {
   Bank current, previous;
   size_t count = 0, cursor = 0;
   Overflow* link = nullptr;
+  unsigned region = 0;
 
   void advance(Word salt) noexcept {
     auto j = cursor++;
@@ -98,6 +99,17 @@ class Overflow {
       if (!y.link && y.previous.groups) {
         y.link = first ? first : &y;
         first = &y;
+      }
+    }
+    // At a drained handoff transfer just the unfinished rehashes.
+    // A linked yard may have finished during ordinary insertion.
+    void transfer(auto destination) noexcept {
+      while (first) {
+        auto& y = *first;
+        first = y.link == &y ? nullptr : y.link;
+        y.link = nullptr;
+        if (y.previous.groups)
+          destination(y.region).enlist(y);
       }
     }
     bool step(Word salt) noexcept {
@@ -133,7 +145,7 @@ class Overflow {
     *e.tag = 0;
     --count;
   }
-  void insert(Record r, Word salt, Work& work) {
+  void insert(Record r, Word salt, Work& work, unsigned owner_region = 0) {
     if (count == 13 * current.groups) {
       // A doubling admits another 13 entries per old group. Helping
       // by one group on every insert finishes before the next doubling.
@@ -142,6 +154,7 @@ class Overflow {
       previous = std::move(current);
       current = std::move(fresh);
       cursor = 0;
+      region = owner_region;
       work.enlist(*this);
     }
     if (previous.groups)

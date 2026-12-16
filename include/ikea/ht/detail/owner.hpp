@@ -81,13 +81,15 @@ class Owner {
       store.start(w, assigned);
     observe();
     ++version;
-    if (source)
-      writer.write<report, true>(*active, source, w, done, edit);
-    else
+    if (source) {
+      if constexpr (std::is_same_v<Edit, AssignmentEdit> || std::is_same_v<Edit, Erasure>)
+        writer.write<report, true>(*active, source, w, done, edit);
+      else
+        writer.write<report, true>(*active, source, w, done, UserEdit(edit));
+    } else
       writer.write<report, false>(*active, nullptr, w, done, edit);
   }
-  template <unsigned n>
-  bool traverse(Cursor& c, Columns<n>& out, unsigned& rows, unsigned limit) const {
+  bool traverse(Cursor& c, auto& out, unsigned& rows, unsigned limit) const {
     if (!active)
       return true;
     if (!c.second) {
@@ -106,6 +108,7 @@ class Owner {
     return version;
   }
   bool busy() const noexcept { return source || writer.work.first || maintenance_error; }
+  Overflow::Work& rehashes() noexcept { return writer.work; }
   bool step(unsigned groups = 32) {
     if (store.frozen)
       return false;
@@ -118,7 +121,8 @@ class Owner {
     }
     if (source) {
       ++version;
-      source->move(region, *active, writer.work, groups);
+      if (!source->retired(region))
+        source->move(region, *active, writer.work, groups);
       if (source->retired(region)) {
         region = stripes.next(region);
         if (region >= source->layout.regions) {

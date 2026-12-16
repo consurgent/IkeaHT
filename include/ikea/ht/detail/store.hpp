@@ -45,11 +45,17 @@ class Store {
   alignas(64) std::atomic<size_t> sessions = 0;
 
   Store(config c, bool with_values)
-      : initial(Layout::reserve(c.initial_capacity)),
-        assignment{1, initial.regions},
+      : initial(Layout::reserve(c.initial_capacity, c.workers)),
+        assignment{c.workers, initial.regions},
         mix(c.seed ? c.seed : random_word()),
         salt(random_word()),
         map(with_values) {}
+
+  unsigned period() const noexcept {
+    if (!current)
+      return initial.regions;
+    return current->source ? current->source->layout.regions : current->layout.regions;
+  }
 
   Generation* observe() const noexcept {
     if (frozen || assignment.workers == 1)

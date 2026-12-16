@@ -6,7 +6,6 @@
 
 namespace ikea::ht::detail {
 struct Silent {};
-
 template <class K, class V, class Action, class Edit, class Result>
 class Operation final : public Command {
   [[no_unique_address]] Edit edit;
@@ -45,26 +44,21 @@ class Operation final : public Command {
     } else if constexpr (std::is_same_v<Action, op::read>) {
       owner.read(w);
       done = w.size;
+    } else if constexpr (std::is_same_v<Action, op::assign>) {
+      owner.write<reporting>(w, assigned, done, AssignmentEdit{set ? nullptr : w.values});
+    } else if constexpr (std::is_same_v<Action, op::remove>) {
+      owner.write<reporting>(w, false, done, Erasure{});
     } else {
       auto change = [&](unsigned i, Answer previous) noexcept -> Answer {
-        if constexpr (std::is_same_v<Action, op::assign>) {
-          if constexpr (set)
-            return {0, true};
-          else
-            return {w.values[i], true};
-        } else if constexpr (std::is_same_v<Action, op::remove>)
-          return {};
-        else {
-          auto key = object<K>(owner.store.mix.key(w.codes[i]));
-          if constexpr (set) {
-            static_assert(std::is_nothrow_invocable_r_v<bool, const Edit&, K, bool>,
-                          "a set modifier must be nonthrowing and return membership");
-            return {0, std::invoke(std::as_const(edit), std::move(key), bool(previous.found))};
-          } else if constexpr (fold)
-            return update(std::move(key), previous, object<V>(w.values[i]));
-          else
-            return update(std::move(key), previous);
-        }
+        auto key = object<K>(owner.store.mix.key(w.codes[i]));
+        if constexpr (set) {
+          static_assert(std::is_nothrow_invocable_r_v<bool, const Edit&, K, bool>,
+                        "a set modifier must be nonthrowing and return membership");
+          return {0, std::invoke(std::as_const(edit), std::move(key), bool(previous.found))};
+        } else if constexpr (fold)
+          return update(std::move(key), previous, object<V>(w.values[i]));
+        else
+          return update(std::move(key), previous);
       };
       owner.write<reporting>(w, assigned, done, change);
     }

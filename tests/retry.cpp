@@ -144,7 +144,90 @@ void automatic_failure() {
   while (t.pending())
     t.progress();
 }
+// Change owners after the generation decision, again after just one
+// owner acknowledges, and once more before the last residual is read.
+void partial_handoff() {
+  constexpr auto n = 4 * Layout::regular * Layout::target + 1;
+  ht::table<unsigned, unsigned> t({.initial_capacity = n - 1, .seed = 965});
+  std::vector<unsigned> keys(n);
+  std::iota(keys.begin(), keys.end(), 1u);
+  auto finish = [](ht::completion c) noexcept { CHECK(c); };
+  auto h = t.prepare(finish);
+  h.bind(ht::op::set)(keys, keys);
+  h.close();
+  while (t.pending())
+    t.progress();
+  auto before = t.stats();
+  CHECK(before.migrating && before.source_entries == n && t.max_shards() == 4);
+  CHECK(!t.resize_shards(5));
+  fail_array = true;
+  try {
+    t.resize_shards(3);
+    CHECK(false);
+  } catch (const std::bad_alloc&) {}
+  CHECK(!fail_array && t.workers() == 1 && t.stats().source_entries == n);
+  CHECK(t.resize_shards(3));
+  while (t.maintain(0)) {}
+  auto part = t.stats();
+  CHECK(part.migrating && part.source_entries > 0 && part.source_entries < n);
+  CHECK(t.resize_shards(2));
+  CHECK(t.stats().source_entries == part.source_entries);
+  for (unsigned i = 0; i < 3; ++i)
+    CHECK(t.maintain(0));
+  CHECK(t.resize_shards(1));
+  unsigned seen = 0;
+  auto read = t.prepare(finish);
+  read.bind(ht::op::get, [&](auto r) {
+    CHECK(r.key == r.index + 1 && r.value == r.key && r.found);
+    ++seen;
+  })(keys);
+  read.close();
+  while (t.pending())
+    t.progress();
+  while (t.maintain()) {}
+  CHECK(t.size() == n && t.settled() && seen == n);
+}
+
+void failed_packet() {
+  ht::table<unsigned, unsigned> t({.seed = 7, .workers = 2, .box_capacity = 8, .credits = 2});
+  auto drain = [&] {
+    while (t.pending()) {
+      t.progress(1);
+      t.progress(0);
+    }
+  };
+  Assignment place{2, 2};
+  unsigned key = 0;
+  while (place.owner(Permutation(7)(key)) != 1)
+    ++key;
+  auto seed = t.prepare([](ht::completion c) noexcept { CHECK(c); });
+  seed.bind(ht::op::set)(key, 1);
+  seed.close();
+  drain();
+  ht::completion end;
+  auto edit = t.prepare([&](ht::completion c) noexcept { end = std::move(c); });
+  unsigned calls = 0;
+  auto update = edit.bind(
+      ht::op::modify,
+      [&](unsigned, bool found, unsigned& value) noexcept {
+        CHECK(found);
+        value = ++calls == 1 ? 2 : ~0u;
+      },
+      [](auto r) { CHECK(!r.index && r.value == 1); });
+  for (unsigned i = 0; i < 3; ++i)
+    update(key);
+  // Another packet must see exactly the committed prefix.
+  edit.bind(ht::op::get, [](auto r) { CHECK(r.found && r.index == 3 && r.value == 2); })(key);
+  edit.close();
+  fail_array = true;
+  drain();
+  CHECK(!fail_array && end.execution_error && !end.callback_error && calls == 2);
+  CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == 2);
+}
+
 int main() {
   interrupted_bucket();
   automatic_failure();
+  partial_handoff();
+  failed_packet();
 }

@@ -1,0 +1,232 @@
+// Copyright 2026 Ashton Six
+// SPDX-License-Identifier: Apache-2.0
+
+#include <barrier>
+#include <ikea/ht.hpp>
+#include <numeric>
+#include <thread>
+#include <vector>
+
+#include "check.hpp"
+
+namespace ht = ikea::ht;
+using T = ht::table<unsigned, unsigned>;
+thread_local unsigned here;
+
+template <class Work>
+void together(T& t, Work work) {
+  std::barrier start(t.workers());
+  std::vector<std::jthread> pool;
+  for (unsigned i = 0; i < t.workers(); ++i)
+    pool.emplace_back([&, i] {
+      here = i;
+      bool done = false;
+      auto h = t.prepare(i, [&](ht::completion c) noexcept {
+        CHECK(c && !done);
+        done = true;
+      });
+      start.arrive_and_wait();
+      work(h, i);
+      h.close();
+      while (t.pending())
+        t.progress(i);
+      CHECK(done);
+    });
+}
+
+void settle(T& t) {
+  for (unsigned turn = 0; !t.settled(); ++turn) {
+    CHECK(turn < 50000);
+    for (unsigned i = 0; i < t.workers(); ++i)
+      t.maintain(i);
+  }
+}
+
+void clients(unsigned n, unsigned rows, unsigned probes, unsigned count) {
+  using namespace ht::detail;
+  T t({.seed = 3814, .probe_width = probes, .workers = n, .box_capacity = rows, .credits = 2});
+  auto placement = Assignment{n, std::bit_ceil(n)};
+  auto mix = Permutation(3814);
+  std::vector<unsigned> keys(count);
+  std::iota(keys.begin(), keys.end(), 1u);
+  constexpr unsigned repeats = 2237;
+  together(t, [&](auto& h, unsigned i) {
+    auto first = count * i / n, last = count * (i + 1) / n;
+    auto part = std::span(keys).subspan(first, last - first);
+    auto set = h.bind(ht::op::set, [&, i, first](auto r) {
+      CHECK(!r.found && here == i && keys[first + r.index] == r.key);
+    });
+    set(part, part);
+    // Each producer owns a disjoint key and uses both kinds of
+    // submission. The FIFO must extend across binding changes.
+    auto inc = h.bind(
+        ht::op::modify,
+        [=](unsigned k, bool found, unsigned& value) noexcept {
+          CHECK(placement.owner(mix(k)) == here && found);
+          ++value;
+        },
+        [&, i, first, part](auto r) {
+          CHECK(here == i && r.key == first + 1 && r.found);
+          CHECK(r.value == r.key + r.index - part.size());
+        });
+    for (unsigned k = 0; k < repeats; ++k)
+      inc(first + 1);
+    auto get = h.bind(ht::op::get, [&, i, first, part](auto r) {
+      CHECK(here == i && r.index == part.size() + repeats);
+      CHECK(r.key == first + 1 && r.value == r.key + repeats);
+    });
+    get(first + 1);
+    auto add =
+        h.bind(ht::op::combine, [](unsigned, bool, unsigned& v, unsigned x) noexcept { v += x; });
+    for (unsigned k = 0; k < repeats; ++k)
+      add(0, 1);
+  });
+  CHECK(t.size() == count + 1 && !t.pending());
+  auto sent = t.stats();
+  CHECK(sent.transport_bytes && sent.boxes);
+  std::vector<unsigned> value = keys;
+  for (unsigned i = 0; i < n; ++i)
+    value[count * i / n] += repeats;
+  auto verify = [&] {
+    together(t, [&](auto& h, unsigned i) {
+      if (i == 1)
+        return;
+      auto get = h.bind(ht::op::get, [&, i](auto r) {
+        CHECK(here == i && r.found);
+        if (r.index == count)
+          CHECK(!r.key && r.value == repeats * n);
+        else
+          CHECK(keys[r.index] == r.key && r.value == value[r.index]);
+      });
+      get(keys);
+      get(0);
+    });
+  };
+  verify();
+  settle(t);
+  std::vector<unsigned> visits(count + 1);
+  together(t, [&](auto& h, unsigned i) {
+    if (i != 1)
+      return;
+    auto scan = h.bind(ht::op::scan, [&, i](auto r) {
+      CHECK(here == i && r.index < 2 && r.key <= count && r.found);
+      CHECK(r.value == (r.key ? value[r.key - 1] : repeats * n));
+      CHECK(visits[r.key]++ == r.index);
+    });
+    scan();
+    scan();
+  });
+  for (unsigned k : visits)
+    CHECK(k == 2);
+  if (n != 2) {
+    CHECK(t.resize_shards(2));
+    CHECK(t.stats().retiring_transport_bytes == sent.transport_bytes);
+    CHECK(!t.resize_shards(1));
+    CHECK(!t.freeze());
+    settle(t);
+    CHECK(!t.stats().retiring_transport_bytes);
+    verify();
+  } else {
+    CHECK(t.resize_shards(2) && !t.stats().retiring_transport_bytes);
+  }
+  CHECK(t.freeze(3));
+  CHECK(t.stats().retiring_transport_bytes != 0);
+  CHECK(!t.resize_shards(2));
+  verify();
+  settle(t);
+  CHECK(!t.stats().transport_bytes && !t.stats().retiring_transport_bytes);
+}
+
+void delayed_peer() {
+  T t({.seed = 917, .workers = 2, .box_capacity = 4, .credits = 2});
+  // No consumer has run by the time the partial is closed.
+  bool done = false;
+  unsigned seen = 0;
+  auto h = t.prepare([&](ht::completion c) noexcept {
+    CHECK(!c && c.callback_error && !c.execution_error);
+    CHECK(c.processed == 3 && seen == 3 && c.delivered == 3);
+    done = true;
+  });
+  auto op = h.bind(ht::op::set, [&](auto r) {
+    ++seen;
+    CHECK(r.key == 951 && r.index < 3);
+    if (!r.index)
+      throw 3;
+    CHECK(r.value == r.index);
+  });
+  op(951, 1);
+  op(951, 2);
+  op(951, 3);
+  CHECK(!t.resize_shards(1));
+  CHECK(!t.stats().boxes);
+  h.close();
+  CHECK(!seen && !done && t.stats().boxes == 1);
+  while (t.pending()) {
+    t.progress(1);
+    t.progress(0);
+  }
+  CHECK(done);
+  try {
+    op(951, 4);
+    CHECK(false);
+  } catch (const std::logic_error&) {}
+}
+
+void close_on_reply() {
+  T t({.seed = 917, .workers = 2, .box_capacity = 4, .credits = 2});
+  unsigned key = 0;
+  using namespace ht::detail;
+  Assignment plan{2, 2};
+  while (plan.owner(Permutation(917)(key)) != 1)
+    ++key;
+  unsigned done = 0, rows = 0;
+  auto h = t.prepare([&](ht::completion c) noexcept {
+    CHECK(c && rows == 5 && c.delivered == 5 && c.processed == 5);
+    ++done;
+  });
+  auto set = h.bind(ht::op::set, [&](auto r) {
+    h.close();
+    CHECK(r.key == key && r.index == rows++ && r.value == r.index);
+    try {
+      t.progress(0);
+      CHECK(false);
+    } catch (const std::logic_error&) {}
+  });
+  for (unsigned j = 1; j <= 5; ++j)
+    set(key, j);
+  CHECK(t.stats().boxes == 1 && t.progress(1));
+  CHECK(t.progress(0) && !done && rows == 4 && t.stats().boxes == 2);
+  CHECK(t.progress(1) && t.progress(0));
+  CHECK(done == 1 && !t.pending());
+}
+
+void budget() {
+  T single({.transport_budget = 0});
+  CHECK(!single.stats().transport_bytes);
+  try {
+    single.resize_shards(2);
+    CHECK(false);
+  } catch (const std::length_error&) {}
+  CHECK(single.workers() == 1);
+  for (unsigned n : {2u, 64u, 1024u}) {
+    try {
+      T t({.workers = n, .credits = ~0u});
+      CHECK(false);
+    } catch (const std::length_error&) {}
+  }
+  for (unsigned n : {0u, 257u}) {
+    try {
+      T t({.workers = 2, .box_capacity = n});
+      CHECK(false);
+    } catch (const std::invalid_argument&) {}
+  }
+}
+
+int main() {
+  budget();
+  delayed_peer();
+  close_on_reply();
+  clients(2, 1, 1, 1117);
+  clients(3, 17, 5, 220157);
+  clients(4, 73, 256, 141971);
+}

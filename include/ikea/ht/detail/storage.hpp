@@ -232,7 +232,12 @@ class Generation {
   // location stays authoritative through any back-yard allocation.
   void write(Probe p, Word code, Position pos, Word value, Overflow::Work& work) {
     if (pos.back) {
-      values.change(packing.value, pos.back->value, value);
+      // An aligned field and every wider interval contain whole
+      // field-sized blocks. A hot counter inside one block cannot
+      // change its census bin. The extremes only guide future packing.
+      auto f = packing.value;
+      if ((f.base & f.mask) || (pos.back->value ^ value) > f.mask)
+        values.change(f, pos.back->value, value);
       pos.back->value = value;
       return;
     }
@@ -248,7 +253,7 @@ class Generation {
         return;
       }
     }
-    overflow(code).insert({code, value}, salt, work);
+    overflow(code).insert({code, value}, salt, work, layout.region(code));
     keys.change(packing.key, packing.key.base, p.suffix());
     values.change(packing.value, packing.value.base, value);
     p.ctrl->mark(p.q);
