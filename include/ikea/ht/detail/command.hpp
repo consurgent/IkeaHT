@@ -77,6 +77,7 @@ class Operation final : public Command {
   Operation(Session& s, E&& e, F&& f)
       : Command(s, response(), assigned), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
 
+ private:
   void apply(Owner& owner, Wave w, unsigned& done) const override {
     if constexpr (traversal) {
       std::terminate();
@@ -103,12 +104,10 @@ class Operation final : public Command {
     }
   }
 
-  void deliver(Wave w, size_t base, const size_t* positions,
-               const uint8_t* from) noexcept override {
+  void visit(Wave w, size_t base, const size_t* positions, const uint8_t* from) noexcept override {
     if constexpr (reporting) {
       auto& state = session.status;
       auto mix = session.producer.owner.store.mix;
-      state.delivered += w.size;
       for (unsigned i = 0; i < w.size; ++i) {
         try {
           auto j = i;

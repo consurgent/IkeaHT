@@ -12,6 +12,11 @@ class Owner {
   Generation* source = nullptr;
   unsigned region = 0;
   unsigned cold_regions = 0;
+  // Only edits and observing a new generation can invalidate a cursor.
+  // Advancing the maintenance frontier requires all cursors to be closed.
+  Word version = 0;
+  unsigned scans = 0;
+  bool stalled = false;
   Reader reader;
   Writer writer;
   Stripes stripes;
@@ -74,10 +79,36 @@ class Owner {
     }
   }
 
+  static constexpr unsigned idle_groups = 32;
+  bool can_maintain() const noexcept { return !store.frozen && !scans; }
+  bool advance(unsigned groups) {
+    observe();
+    bool work = false;
+    if (writer.work.first) {
+      work = true;
+      for (unsigned n = 0; n < 8 && writer.work.step(store.salt); ++n) {}
+    }
+    if (source) {
+      if (!source->retired(region))
+        source->move(region, *active, writer.work, groups);
+      if (source->retired(region)) {
+        region = stripes.next(region);
+        if (region >= source->layout.regions) {
+          source = nullptr;
+          active->release_owner();
+        }
+      }
+      return true;
+    }
+    if (active && Store::pressure(*active) && store.review(*active)) {
+      observe();
+      return true;
+    }
+    return work;
+  }
+
  public:
   Store& store;
-  Word version = 0;
-  std::exception_ptr maintenance_error;
   explicit Owner(Store& s, Stripes ranges = {}) : stripes(ranges), store(s) {
     observe();
     // Only a team installed before publication owns a fresh reservation.
@@ -111,65 +142,51 @@ class Owner {
     } else
       writer.write<report, false>(*active, nullptr, w, done, edit);
   }
-  bool traverse(Cursor& c, auto& out, unsigned& rows, unsigned limit) const {
-    if (!active)
-      return true;
-    if (!c.second) {
-      if (!c.read(*active, stripes, out, rows, limit))
-        return false;
-      if (!source)
-        return true;
-      c = {};
-      c.second = true;
-      return false;
-    }
-    return c.read(*source, stripes, out, rows, limit);
-  }
-  Word begin_scan() noexcept {
+  // Every opened cursor holds off assistance until its terminal
+  // fragment. An intervening edit is legal and invalidates the cursor.
+  Cursor begin_scan() noexcept {
     observe();
-    return version;
+    ++scans;
+    return {version};
   }
-  bool busy() const noexcept { return source || writer.work.first || maintenance_error; }
-  Overflow::Work& rehashes() noexcept { return writer.work; }
-  bool step(unsigned groups = 32) {
-    if (store.frozen)
-      return false;
-    observe();
-    bool work = false;
-    if (writer.work.first) {
-      ++version;
-      work = true;
-      for (unsigned n = 0; n < 8 && writer.work.step(store.salt); ++n) {}
-    }
-    if (source) {
-      ++version;
-      if (!source->retired(region))
-        source->move(region, *active, writer.work, groups);
-      if (source->retired(region)) {
-        region = stripes.next(region);
-        if (region >= source->layout.regions) {
-          source = nullptr;
-          store.release(*active);
-        }
+  Fragment traverse(Cursor& c, Wave& out) noexcept {
+    auto limit = std::exchange(out.size, 0u);
+    if (c.version == version && active) {
+      if (!c.read(c.second ? *source : *active, stripes, out, limit))
+        return Fragment::more;
+      if (!c.second && source) {
+        c = {version};
+        c.second = true;
+        return Fragment::more;
       }
-      return true;
     }
-    if (active && Store::pressure(*active) && store.review(*active)) {
-      observe();
-      return true;
-    }
+    --scans;
+    return c.version == version ? Fragment::last : Fragment::interrupted;
+  }
+  bool busy() const noexcept { return source || writer.work.first || stalled; }
+  bool needs_retry() const noexcept { return stalled; }
+  Overflow::Work& rehashes() noexcept { return writer.work; }
+
+  // An explicit retry reports its own failure. Keep a stalled owner
+  // stalled until the retry can actually run and return successfully.
+  bool maintain() {
+    if (!can_maintain())
+      return false;
+    bool work = advance(idle_groups);
+    stalled = false;
     return work;
   }
-  void assist(unsigned n) noexcept {
-    if (maintenance_error || store.frozen)
-      return;
+  bool assist(unsigned n = 0) noexcept {
+    if (stalled || !can_maintain())
+      return false;
     // At 26 entries per bucket, 32 groups per wave barely keep up
     // with insertion on the shorter growth interval. Move ahead of
     // demand. Even at 13 bytes per slot 128 buckets fit one release.
     try {
-      step((n + 1) / 2);
+      return advance(n ? (n + 1) / 2 : idle_groups);
     } catch (...) {
-      maintenance_error = std::current_exception();
+      stalled = true;
+      return false;
     }
   }
 };

@@ -14,7 +14,8 @@ class Port {
     std::atomic<Signal> signal{Signal::free};
     Command* op = nullptr;
     unsigned count = 0, done = 0;
-    bool again = false, interrupted = false, grouped = false;
+    Fragment fragment = Fragment::last;
+    bool grouped = false;
     size_t index = 0;
     std::exception_ptr error;
     Word *codes, *values;
@@ -33,11 +34,6 @@ class Port {
     Wave wave(unsigned start, unsigned rows) const {
       return {codes + start, values + start, found + start, rows};
     }
-    void row(unsigned j, Record x) {
-      codes[j] = x.code;
-      values[j] = x.value;
-      found[j] = true;
-    }
   };
 
   struct Sender {
@@ -48,10 +44,9 @@ class Port {
   struct Receiver {
     Box* slots;
     unsigned read = 0;
-    Word version = 0;
     Cursor cursor;
   };
-  const unsigned peers, capacity, depth, width;
+  const unsigned capacity, depth, probe_width;
   const Assignment placement;
   std::unique_ptr<Sender[]> send;
   std::unique_ptr<Receiver[]> receive;
@@ -59,7 +54,7 @@ class Port {
   std::unique_ptr<Word[]> data;
   std::unique_ptr<size_t[]> indices;
   std::unique_ptr<uint8_t[]> answers;
-  unsigned incoming = 0, outgoing = 0, scans = 0, full = 0;
+  unsigned incoming = 0, outgoing = 0, full = 0;
   Replies replies;
   Command* current = nullptr;
 
@@ -76,7 +71,7 @@ class Port {
     box.signal.store(Signal::published, std::memory_order_release);
   }
   void seal() noexcept {
-    for (unsigned i = 0; i < peers; ++i)
+    for (unsigned i = 0; i < placement.workers; ++i)
       if (send[i].partial)
         publish(send[i]);
     current = nullptr;
@@ -85,41 +80,31 @@ class Port {
   // A scan reuses the head credit for each fragment. Neither end
   // advances its cursor until the final reply has passed that end.
   void fragment(Receiver& lane, Box& b, Owner& owner) noexcept {
-    if (!b.again) {
-      lane.cursor = {};
-      lane.version = owner.begin_scan();
-      ++scans;
-    }
-    b.done = 0;
-    b.interrupted = lane.version != owner.version;
-    b.again = !b.interrupted && !owner.traverse(lane.cursor, b, b.done, std::min(capacity, width));
-    if (!b.again)
-      --scans;
+    if (b.fragment != Fragment::more)
+      lane.cursor = owner.begin_scan();
+    auto rows = b.wave(0, std::min(capacity, probe_width));
+    b.fragment = owner.traverse(lane.cursor, rows);
+    b.done = rows.size;
   }
 
   bool execute(Owner& owner) noexcept {
-    for (unsigned i = 0; i < peers; ++i) {
+    for (unsigned i = 0; i < placement.workers; ++i) {
       auto& lane = receive[incoming];
-      advance(incoming, peers);
+      advance(incoming, placement.workers);
       auto& b = lane.slots[lane.read];
       if (b.signal.load(std::memory_order_acquire) != Signal::published)
         continue;
       if (b.op->reply == Reply::scan) {
         fragment(lane, b, owner);
       } else {
-        unsigned n = std::min(width, b.count - b.done), done = 0;
-        try {
-          b.op->apply(owner, b.wave(b.done, n), done);
-        } catch (...) {
-          b.error = std::current_exception();
-        }
+        unsigned n = std::min(probe_width, b.count - b.done);
+        auto done = b.op->execute(owner, b.wave(b.done, n), b.error);
         b.done += done;
-        if (!scans)
-          owner.assist(std::max(1u, done));
+        owner.assist(std::max(1u, done));
         if (b.done < b.count && !b.error)
           return true;
       }
-      if (!b.again)
+      if (b.fragment != Fragment::more)
         advance(lane.read, depth);
       b.signal.store(Signal::replied, std::memory_order_release);
       return true;
@@ -128,9 +113,9 @@ class Port {
   }
 
   bool deliver() noexcept {
-    for (unsigned i = 0; i < peers; ++i) {
+    for (unsigned i = 0; i < placement.workers; ++i) {
       auto& lane = send[outgoing];
-      advance(outgoing, peers);
+      advance(outgoing, placement.workers);
       auto& b = lane.slots[lane.read];
       if (b.signal.load(std::memory_order_acquire) != Signal::replied)
         continue;
@@ -138,11 +123,11 @@ class Port {
       auto& state = s.status;
       if (b.op->reply == Reply::scan) {
         b.op->deliver(b.wave(0, b.done), b.index);
-        if (b.again) {
+        if (b.fragment == Fragment::more) {
           b.signal.store(Signal::published, std::memory_order_release);
           return true;
         }
-        s.interrupted |= b.interrupted;
+        s.interrupted |= b.fragment == Fragment::interrupted;
         if (!--s.scanning) {
           state.scan_interrupted |= s.interrupted;
           state.processed += !s.interrupted;
@@ -161,10 +146,8 @@ class Port {
           auto rows = b.wave(begin, n);
           if (ticket)
             replies.accept(rows, b.positions + begin);
-          else {
-            state.processed += n;
+          else
             b.op->deliver(rows, 0, b.positions + begin);
-          }
           begin += n;
         }
       } else {
@@ -173,9 +156,7 @@ class Port {
             state.execution_error = b.error;
           b.error = nullptr;
         }
-        state.processed += b.done;
-        if (b.op->reply != Reply::receipt)
-          b.op->deliver(b.wave(0, b.done), 0, b.positions);
+        b.op->deliver(b.wave(0, b.done), 0, b.positions);
       }
       --s.outstanding;
       if (lane.claimed-- == depth)
@@ -207,36 +188,46 @@ class Port {
     return b;
   }
 
+  static constexpr size_t ends = sizeof(Sender) + sizeof(Receiver);
+  static constexpr size_t box_bytes(unsigned rows) {
+    return sizeof(Box) + rows * (2 * sizeof(Word) + sizeof(size_t) + sizeof(uint8_t));
+  }
+  static size_t fixed_bytes(unsigned n, unsigned rows, unsigned credits) {
+    return sizeof(Port) + n * (ends + credits * box_bytes(rows));
+  }
+
  public:
   size_t sent = 0, waits = 0;
+  // Validate by division before computing the quadratic allocation.
+  // Each port can report its own bytes even as a former team retires.
+  size_t bytes() const noexcept {
+    return fixed_bytes(placement.workers, capacity, depth) + workspace();
+  }
   static size_t charge(unsigned n, unsigned rows, unsigned credits, size_t budget) {
     if (!n || !rows || rows > wave_limit || credits < 2)
       throw std::invalid_argument(
           "a team needs workers, 1 to 256 rows per box and at least two credits");
     if (n == 1)
       return 0;
-    size_t box = sizeof(Box) + rows * (2 * sizeof(Word) + sizeof(size_t) + 1);
     auto limit = budget / n;
-    constexpr size_t ends = sizeof(Sender) + sizeof(Receiver);
     if (limit < sizeof(Port) || (limit - sizeof(Port)) / n < ends ||
-        ((limit - sizeof(Port)) / n - ends) / box < credits)
+        ((limit - sizeof(Port)) / n - ends) / box_bytes(rows) < credits)
       throw std::length_error("team exceeds its transport budget");
-    return sizeof(Port) + n * (ends + credits * box);
+    return fixed_bytes(n, rows, credits);
   }
   Port(Assignment a, unsigned rows, unsigned credits, unsigned probes, size_t spare)
-      : peers(a.workers),
-        capacity(rows),
+      : capacity(rows),
         depth(credits),
-        width(probes),
+        probe_width(probes),
         placement(a),
-        send(new Sender[peers]),
-        receive(new Receiver[peers]),
-        boxes(new Box[size_t(peers) * depth]),
-        data(new Word[size_t(peers) * depth * capacity * 2]),
-        indices(new size_t[size_t(peers) * depth * capacity]),
-        answers(new uint8_t[size_t(peers) * depth * capacity]),
+        send(new Sender[a.workers]),
+        receive(new Receiver[a.workers]),
+        boxes(new Box[size_t(a.workers) * depth]),
+        data(new Word[size_t(a.workers) * depth * capacity * 2]),
+        indices(new size_t[size_t(a.workers) * depth * capacity]),
+        answers(new uint8_t[size_t(a.workers) * depth * capacity]),
         replies(spare) {
-    for (unsigned i = 0; i < peers; ++i) {
+    for (unsigned i = 0; i < a.workers; ++i) {
       send[i].slots = boxes.get() + size_t(i) * depth;
       for (unsigned j = 0; j < depth; ++j) {
         auto& b = send[i].slots[j];
@@ -251,7 +242,6 @@ class Port {
   void connect(unsigned source, Port& producer, unsigned dest) noexcept {
     receive[source].slots = producer.send[dest].slots;
   }
-  bool scanning() const noexcept { return scans != 0; }
   size_t workspace() const noexcept { return replies.bytes(); }
   // Up to B unassigned rows can fill a partial and start at most one
   // further box per lane. Only this producer can consume that credit.
@@ -279,8 +269,8 @@ class Port {
     while (s.scanning)
       service(owner);
     s.interrupted = false;
-    s.scanning = peers;
-    for (unsigned i = 0; i < peers; ++i) {
+    s.scanning = placement.workers;
+    for (unsigned i = 0; i < placement.workers; ++i) {
       auto& lane = send[i];
       auto& b = claim(lane, cmd, &owner);
       b.index = index;

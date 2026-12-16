@@ -24,11 +24,25 @@ struct Command {
   const bool takes_values;
   Command(Session& s, Reply r, bool values) : session(s), reply(r), takes_values(values) {}
   virtual ~Command() = default;
-  // Only application of a request may cross to the owner. The producer
-  // alone delivers rows and changes session accounting.
+
+  // Execute on the owner. A failing write still owes the producer
+  // the replies for its committed prefix. Only the producer can
+  // charge that prefix to the session.
+  unsigned execute(Owner& owner, Wave w, std::exception_ptr& error) const noexcept {
+    unsigned done = 0;
+    try {
+      apply(owner, w, done);
+    } catch (...) {
+      if (!error)
+        error = std::current_exception();
+    }
+    return done;
+  }
+  void deliver(Wave, size_t, const size_t* = nullptr, const uint8_t* = nullptr) noexcept;
+
+ private:
   virtual void apply(Owner&, Wave, unsigned&) const = 0;
-  virtual void deliver(Wave, size_t, const size_t* = nullptr,
-                       const uint8_t* = nullptr) noexcept = 0;
+  virtual void visit(Wave, size_t, const size_t*, const uint8_t*) noexcept = 0;
 };
 
 struct Session {
@@ -57,6 +71,18 @@ struct Session {
       reject();
   }
 };
+
+// Ordinary replies count original requests after any reconstruction.
+// Scan rows all share one request, accounted for at the terminal fragment.
+inline void Command::deliver(Wave w, size_t base, const size_t* positions,
+                             const uint8_t* from) noexcept {
+  if (reply != Reply::scan)
+    session.status.processed += w.size;
+  if (reply != Reply::receipt) {
+    session.status.delivered += w.size;
+    visit(w, base, positions, from);
+  }
+}
 
 template <class Finish>
 struct Listener final : Session {

@@ -101,6 +101,66 @@ void same_session() {
   while (t.pending())
     t.progress();
 }
+
+// Handoff while both generations are live. The first traversal has
+// already yielded when the other producer edits one owner's records.
+// The other fragment can finish, but the scan as a whole cannot count
+// as processed. A fresh traversal still sees each live entry once.
+void team_interruption() {
+  using ht::detail::Layout;
+  constexpr unsigned n = 2 * Layout::regular * Layout::target + 1;
+  ht::table<unsigned> t(
+      {.initial_capacity = 40000, .seed = 143, .probe_width = 13, .box_capacity = 7, .credits = 2});
+  std::vector<unsigned> keys(n);
+  std::iota(keys.begin(), keys.end(), 0);
+  auto fill = t.prepare([](auto c) noexcept { CHECK(c); });
+  fill.bind(ht::op::set)(keys);
+  fill.close();
+  while (t.pending())
+    t.progress();
+  CHECK(t.stats().migrating && t.resize_shards(2));
+
+  auto turn = [&] {
+    t.progress(0);
+    t.progress(1);
+  };
+  unsigned rows = 0;
+  ht::completion first;
+  auto reader = t.prepare([&](auto c) noexcept { first = c; });
+  reader.bind(ht::op::scan, [&](auto r) {
+    CHECK(!r.index && r.found);
+    ++rows;
+  })();
+  reader.close();
+  do {
+    turn();
+    CHECK(!t.maintain(0) && !t.maintain(1));
+  } while (!rows);
+  auto writer = t.prepare(1, [](auto c) noexcept { CHECK(c && c.processed == 1); });
+  writer.bind(ht::op::erase)(3);
+  writer.close();
+  while (t.pending())
+    turn();
+  CHECK(!first && first.scan_interrupted && first.submitted == 1 && first.processed == 0);
+  CHECK(rows && rows < n && first.delivered == rows);
+
+  std::vector<bool> seen(n);
+  auto retry =
+      t.prepare([](auto c) noexcept { CHECK(c && c.processed == 1 && c.delivered == n - 1); });
+  retry.bind(ht::op::scan, [&](auto r) {
+    CHECK(r.key < n && r.key != 3 && !seen[r.key]);
+    seen[r.key] = true;
+  })();
+  retry.close();
+  while (t.pending())
+    turn();
+  while (!t.settled()) {
+    t.maintain(0);
+    t.maintain(1);
+  }
+  CHECK(t.freeze());
+}
+
 int main() {
   walk(0, 3, true);
   walk(20, 1, false);
@@ -108,4 +168,5 @@ int main() {
   walk(94021, 256, true);
   interruption();
   same_session();
+  team_interruption();
 }

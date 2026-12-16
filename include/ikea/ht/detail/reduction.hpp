@@ -15,7 +15,6 @@ struct Reconstruction {
   uint8_t from[wave_limit];
 
   void finish(Command& op, size_t base, unsigned n) noexcept {
-    op.session.status.processed += n;
     op.deliver(rows.view(n), base, nullptr, from);
   }
 };

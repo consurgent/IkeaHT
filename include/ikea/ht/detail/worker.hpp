@@ -43,26 +43,13 @@ class alignas(64) Worker {
   struct Traversal {
     Command* op = nullptr;
     size_t index = 0;
-    Word version = 0;
     Cursor cursor;
   } scan;
 
   void local(Command& op, Wave w, size_t index) noexcept {
-    auto& state = op.session.status;
-    unsigned done = 0;
-    try {
-      op.apply(owner, w, done);
-    } catch (...) {
-      if (!state.execution_error)
-        state.execution_error = std::current_exception();
-    }
-    state.processed += done;
-    if (op.reply != Reply::receipt) {
-      w.size = done;
-      op.deliver(w, index);
-    }
-    if (!scan.op)
-      owner.assist(std::max(1u, done));
+    w.size = op.execute(owner, w, op.session.status.execution_error);
+    op.deliver(w, index);
+    owner.assist(std::max(1u, w.size));
   }
 
   [[gnu::noinline]] bool reduce(Command& op, unsigned n, size_t index) noexcept {
@@ -76,8 +63,7 @@ class alignas(64) Worker {
     } else {
       owner.read(group.rows.view(kept));
       group.finish(op, index, n);
-      if (!scan.op)
-        owner.assist(n);
+      owner.assist(n);
     }
     repetition.avoided += n - kept;
     return true;
@@ -116,16 +102,13 @@ class alignas(64) Worker {
   void fragment() noexcept {
     assert(!partial && scan.op);
     auto& s = scan.op->session;
-    if (scan.version != owner.version) {
-      s.status.scan_interrupted = true;
-    } else {
-      unsigned rows = 0;
-      bool end = owner.traverse(scan.cursor, input, rows, width);
-      scan.op->deliver(input.view(rows), scan.index);
-      if (!end)
-        return;
-      ++s.status.processed;
-    }
+    auto rows = input.view(column_limit);
+    auto part = owner.traverse(scan.cursor, rows);
+    scan.op->deliver(rows, scan.index);
+    if (part == Fragment::more)
+      return;
+    s.status.scan_interrupted |= part == Fragment::interrupted;
+    s.status.processed += part == Fragment::last;
     --s.outstanding;
     scan.op = nullptr;
   }
@@ -141,7 +124,9 @@ class alignas(64) Worker {
  public:
   Owner owner;
   Repetition repetition;
-  unsigned width;
+  // A queued tail must fit one box per lane. A local column can
+  // instead go straight to the probe loop.
+  const unsigned column_limit;
   std::unique_ptr<Port> port;
   struct Call {
     Worker& w;
@@ -159,12 +144,14 @@ class alignas(64) Worker {
       // Reopen only an admitted tail with index space for an entire
       // wave. Its final row must take the ordinary path to issue it.
       if (auto* s = w.partial;
-          s && !s->closed && s->status.submitted <= std::numeric_limits<size_t>::max() - w.width)
-        s->append_limit = w.width - 1;
+          s && !s->closed &&
+          s->status.submitted <= std::numeric_limits<size_t>::max() - w.column_limit)
+        s->append_limit = w.column_limit - 1;
       w.entered = false;
     }
   };
-  Worker(Store& s, unsigned input_limit, Stripes owned) : owner(s, owned), width(input_limit) {}
+  Worker(Store& s, unsigned input_limit, Stripes owned)
+      : owner(s, owned), column_limit(input_limit) {}
 
   void close(const std::shared_ptr<Session>& s) noexcept {
     if (s->closed)
@@ -181,13 +168,6 @@ class alignas(64) Worker {
   }
 
   bool active() const { return entered; }
-
-  bool maintain() {
-    if (scan.op || (port && port->scanning()))
-      return false;
-    owner.maintenance_error = nullptr;
-    return owner.step();
-  }
 
   bool progress() {
     Call guard(*this);
@@ -217,14 +197,7 @@ class alignas(64) Worker {
       owner.store.sessions.fetch_sub(1, std::memory_order_release);
       return true;
     }
-    if (work || scan.op || owner.maintenance_error || (port && port->scanning()))
-      return work;
-    try {
-      return owner.step();
-    } catch (...) {
-      owner.maintenance_error = std::current_exception();
-      return false;
-    }
+    return work || owner.assist();
   }
 
   size_t traverse(Command& op) {
@@ -241,7 +214,7 @@ class alignas(64) Worker {
     while (scan.op)
       fragment();
     ++s.outstanding;
-    scan = {&op, index, owner.begin_scan(), {}};
+    scan = {&op, index, owner.begin_scan()};
     return index;
   }
 
@@ -282,8 +255,8 @@ class alignas(64) Worker {
     auto mix = owner.store.mix;
     size_t offset = 0;
     while (offset < keys.size()) {
-      unsigned n = unsigned(std::min<size_t>(width - s.queued, keys.size() - offset));
-      if (!s.queued && (n == width || (port && !port->reserve_tail(owner)))) {
+      unsigned n = unsigned(std::min<size_t>(column_limit - s.queued, keys.size() - offset));
+      if (!s.queued && (n == column_limit || (port && !port->reserve_tail(owner)))) {
         // Only a tail kept after return needs a credit on every
         // lane. A span in hand can fill the entire mixing column.
         if (port)
@@ -306,7 +279,7 @@ class alignas(64) Worker {
         values.load(input.values + s.queued, offset, n);
       offset += n;
       s.queued += n;
-      if (s.queued == width)
+      if (s.queued == column_limit)
         run_pending();
     }
     return index;

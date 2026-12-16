@@ -71,12 +71,12 @@ void interrupted_bucket() {
   auto& dest = store.current;
   dest = std::make_unique<Generation>(layout.next(), Packing(k, k), store.salt);
   dest->source = std::move(src);
-  dest->participants = 1;
+  dest->expect_owners(1);
   Owner owner(store);
   fail_array = true;
   bool failed = false;
   try {
-    owner.step();
+    owner.maintain();
   } catch (const std::bad_alloc&) {
     failed = true;
   }
@@ -110,7 +110,7 @@ void interrupted_bucket() {
   };
   owner.write<true>(rows.view(40), false, done, change);
   CHECK(done == 40 && calls == 42 && store.size() == 35);
-  while (owner.step()) {}
+  while (owner.maintain()) {}
   CHECK(!dest->source && dest->population == 35);
   owner.read(rows.view(40));
   for (unsigned i = 0; i < 40; ++i) {
@@ -136,6 +136,15 @@ void automatic_failure() {
     t.progress();
   CHECK(!fail_generation && t.size() == n + 1 && t.stats().stalled_workers == 1);
   CHECK(!t.settled() && !t.freeze());
+  // A retry which cannot start because of a scan must leave the
+  // automatic failure visible, including after the scan ends.
+  auto reader = t.prepare([](auto c) noexcept { CHECK(c && c.delivered == n + 1); });
+  reader.bind(ht::op::scan, [](auto) {})();
+  reader.close();
+  CHECK(t.progress() && t.pending() && !t.maintain());
+  while (t.pending())
+    t.progress();
+  CHECK(t.stats().stalled_workers == 1);
   fail_generation = true;
   bool failed = false;
   try {
@@ -144,8 +153,9 @@ void automatic_failure() {
     failed = true;
   }
   CHECK(failed && !fail_generation && !t.settled());
+  CHECK(t.stats().stalled_workers == 1 && !t.progress());
   while (t.maintain()) {}
-  CHECK(t.settled() && t.size() == n + 1 && t.stats().half);
+  CHECK(t.settled() && t.size() == n + 1 && t.stats().half && !t.stats().stalled_workers);
   unsigned rows = 0;
   auto scan = t.prepare([&](ht::completion c) noexcept { CHECK(c && rows == n + 1); });
   scan.bind(ht::op::scan, [&](auto r) {
@@ -182,10 +192,15 @@ void partial_handoff() {
   while (t.maintain(0)) {}
   auto part = t.stats();
   CHECK(part.migrating && part.source_entries > 0 && part.source_entries < n);
-  CHECK(t.resize_shards(2));
+  CHECK(t.resize_shards(4));
   CHECK(t.stats().source_entries == part.source_entries);
   for (unsigned i = 0; i < 3; ++i)
     CHECK(t.maintain(0));
+  // The number of owners grew after one of three had finished. Neither
+  // the old count nor its remainder covers the fourth owner's region.
+  for (unsigned i = 0; i < 3; ++i)
+    while (t.maintain(i)) {}
+  CHECK(t.stats().migrating && t.stats().source_entries > 0);
   CHECK(t.resize_shards(1));
   unsigned seen = 0;
   auto read = t.prepare(finish);

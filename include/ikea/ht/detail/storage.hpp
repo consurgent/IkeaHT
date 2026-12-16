@@ -98,7 +98,6 @@ class Generation {
   Census keys, values;
   std::atomic<size_t> population = 0;
   std::unique_ptr<Generation> source;
-  std::atomic<unsigned> participants = 0;
 
   // Apply net changes once per turn, including a committed prefix on
   // exceptional return. Unsigned subtraction represents a negative net.
@@ -112,6 +111,7 @@ class Generation {
   };
 
  private:
+  std::atomic<unsigned> releases = 0;
   Pages<Ctrl> ctrl;
   Pages<byte> slots;
   std::unique_ptr<Region[]> ranges;
@@ -155,6 +155,23 @@ class Generation {
         ctrl(layout.groups()),
         slots(slot_bytes()),
         ranges(std::make_unique<Region[]>(layout.regions)) {}
+  // Set before publication or at a drained handoff. Each owner owes
+  // one release, even if every range it received has already moved.
+  // The final count belongs to reclamation itself. Publishing zero
+  // before reset would allow the next migration to overlap that work.
+  void expect_owners(unsigned count) noexcept {
+    assert(source);
+    releases.store(count + 1, std::memory_order_relaxed);
+  }
+  bool migrating() const noexcept { return releases.load(std::memory_order_acquire) != 0; }
+  void release_owner() noexcept {
+    assert(source);
+    if (releases.fetch_sub(1, std::memory_order_acq_rel) == 2) {
+      source.reset();
+      releases.store(0, std::memory_order_release);
+    }
+  }
+
   size_t front_bytes() const {
     return layout.groups() * sizeof(Ctrl) + slot_bytes() + sizeof(Region) * layout.regions;
   }

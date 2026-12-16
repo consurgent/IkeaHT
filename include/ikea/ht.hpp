@@ -110,7 +110,7 @@ class table {
   /// Maximum mutable owners on the current storage, including any
   /// migrating source. Before first allocation the reservation can grow.
   unsigned max_shards() const noexcept {
-    return team.store.current ? team.store.period() : detail::Layout::max_regions;
+    return team.store.current ? team.store.families() : detail::Layout::max_regions;
   }
   /// Reassign existing region families between calls on all workers.
   /// Requires no live session, detached team or frozen readers. Returns
@@ -136,17 +136,10 @@ class table {
   /// Drive one owner turn, one reply and at most one completion. Return
   /// whether this did work. Keep driving every mutable worker until
   /// submission has ended everywhere and no sessions remain.
-  bool progress(unsigned worker = 0) {
-    bool work = team.at(worker).progress();
-    return team.retire(worker) || work;
-  }
+  bool progress(unsigned worker = 0) { return team.progress(worker); }
   /// Assist a bounded amount of storage work on this worker. Returns
   /// whether it did work. Drive all workers to settle a table.
-  bool maintain(unsigned worker = 0) {
-    auto& w = team.at(worker);
-    detail::Worker::Call guard(w);
-    return team.retire(worker) || w.maintain();
-  }
+  bool maintain(unsigned worker = 0) { return team.maintain(worker); }
   /// At a quiescent boundary, check for unfinished storage work.
   /// Completion of every session does not imply settlement.
   bool settled() const noexcept { return team.settled(); }

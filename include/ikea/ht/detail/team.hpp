@@ -10,23 +10,27 @@ namespace ikea::ht::detail {
 // Change authority only at an externally synchronized boundary. Construct
 // everything that can throw before transferring rehashes and frontier acks.
 class Team {
-  const unsigned capacity, credits, width;
+ public:
+  Store store;
+
+ private:
+  const unsigned box_capacity, credits, probe_width;
   const size_t budget;
-  size_t charge = 0, old_charge = 0;
   std::vector<Worker> workers, retiring;
   void install(unsigned count, bool freeze) {
-    auto period = store.period();
+    auto period = store.families();
     if (!store.current && !freeze)
       period = std::max(period, std::bit_ceil(count));
     Assignment next{freeze ? 1u : count, period};
-    auto per = Port::charge(next.workers, capacity, credits, budget);
+    auto per = Port::charge(next.workers, box_capacity, credits, budget);
     std::vector<Worker> incoming;
     incoming.reserve(count);
     for (unsigned i = 0; i < count; ++i) {
-      incoming.emplace_back(store, per ? capacity : width, freeze ? Stripes{} : Stripes(next, i));
+      incoming.emplace_back(store, per ? box_capacity : probe_width,
+                            freeze ? Stripes{} : Stripes(next, i));
       if (per)
         incoming.back().port =
-            std::make_unique<Port>(next, capacity, credits, width, budget / count - per);
+            std::make_unique<Port>(next, box_capacity, credits, probe_width, budget / count - per);
     }
     if (per)
       for (unsigned dst = 0; dst < count; ++dst)
@@ -36,18 +40,10 @@ class Team {
       w.owner.rehashes().transfer([&](unsigned region) -> Overflow::Work& {
         return incoming[next.owner(Word(region) << Layout::region_bits)].owner.rehashes();
       });
-    if (!store.current && period != store.initial.regions)
-      store.initial = Layout(period, false);
-    if (store.current && store.current->source)
-      store.current->participants.store(count, std::memory_order_relaxed);
-    store.assignment = next;
-    store.frozen = freeze;
-    if (charge) {
+    store.assign(next, freeze);
+    if (!workers.empty() && workers.front().port)
       retiring.swap(workers);
-      old_charge = charge;
-    }
     workers.swap(incoming);
-    charge = per;
   }
 
   bool idle() const noexcept {
@@ -59,15 +55,25 @@ class Team {
     return true;
   }
 
+  // No detached worker can own a live session. Drop at most one row
+  // of the old transport per turn, exclusively on worker zero.
+  bool retire(unsigned i) noexcept {
+    if (i || retiring.empty())
+      return false;
+    retiring.pop_back();
+    if (retiring.empty())
+      std::vector<Worker>().swap(retiring);
+    return true;
+  }
+
  public:
-  Store store;
   explicit Team(config c, bool map)
-      : capacity(c.box_capacity),
+      : store(c, map),
+        box_capacity(c.box_capacity),
         credits(c.credits),
-        width(c.probe_width),
-        budget(c.transport_budget),
-        store(c, map) {
-    if (!width || width > wave_limit)
+        probe_width(c.probe_width),
+        budget(c.transport_budget) {
+    if (!probe_width || probe_width > wave_limit)
       throw std::invalid_argument("probe_width must be between 1 and 256");
     install(c.workers, false);
   }
@@ -86,7 +92,7 @@ class Team {
   bool resize(unsigned n) {
     if (!n || n > Layout::max_regions)
       throw std::invalid_argument("unsupported shard count");
-    if (store.frozen || !idle() || (store.current && n > store.period()))
+    if (store.frozen || !idle() || (store.current && n > store.families()))
       return false;
     if (count() != n)
       install(n, false);
@@ -102,32 +108,33 @@ class Team {
         return false;
     return true;
   }
-  // No detached worker can own a live session. Drop at most one row
-  // of the old transport per turn, exclusively on worker zero.
-  bool retire(unsigned i) noexcept {
-    if (i || retiring.empty())
-      return false;
-    retiring.pop_back();
-    if (retiring.empty())
-      std::vector<Worker>().swap(retiring);
-    return true;
+
+  bool progress(unsigned i) {
+    bool work = at(i).progress();
+    return retire(i) || work;
+  }
+  // Keep the explicit maintenance path, including retirement and
+  // failure handling, out of each caller's typed drive loop.
+  [[gnu::noinline]] bool maintain(unsigned i) {
+    auto& worker = at(i);
+    Worker::Call guard(worker);
+    return retire(i) || worker.owner.maintain();
   }
   statistics stats() const {
     auto s = store.stats();
     for (auto& w : workers) {
-      s.stalled_workers += bool(w.owner.maintenance_error);
+      s.stalled_workers += w.owner.needs_retry();
       s.avoided += w.repetition.avoided;
       s.observations += w.repetition.observed;
       if (w.port) {
         s.boxes += w.port->sent;
         s.waits += w.port->waits;
+        s.transport_bytes += w.port->bytes();
         s.reconstruction_bytes += w.port->workspace();
       }
     }
-    s.transport_bytes = charge * workers.size() + s.reconstruction_bytes;
-    s.retiring_transport_bytes = old_charge * retiring.size();
     for (auto& w : retiring)
-      s.retiring_transport_bytes += w.port->workspace();
+      s.retiring_transport_bytes += w.port->bytes();
     s.worker_bytes = sizeof(*this) + sizeof(Worker) * (workers.capacity() + retiring.capacity());
     return s;
   }

@@ -6,15 +6,20 @@
 
 namespace ikea::ht::detail {
 // Box columns and private columns present the same view to an executor.
-// On return the operand column holds any requested answers.
+// On return the operand column holds any requested answers. A scan
+// fills all three columns from scratch.
 struct Wave {
-  const Word* codes;
+  Word* codes;
   Word* values;
   uint8_t* found;
   unsigned size;
   void answer(unsigned i, Answer a) const {
     values[i] = a.value;
     found[i] = a.found;
+  }
+  void append(Record r) {
+    codes[size] = r.code;
+    answer(size++, {r.value, true});
   }
 };
 
@@ -23,22 +28,20 @@ struct Columns {
   Word codes[capacity], values[capacity];
   uint8_t found[capacity];
   Wave view(unsigned n) { return {codes, values, found, n}; }
-  void row(unsigned i, Record r) {
-    codes[i] = r.code;
-    values[i] = r.value;
-    found[i] = true;
-  }
 };
 using Scratch = Columns<wave_limit>;
 
-// Indices survive a yield. A caller has to check the owner's version
-// before resuming. Limit both rows and empty ctrl inspected per turn.
+enum class Fragment : uint8_t { more, last, interrupted };
+
+// Indices survive a yield. The owner checks the version before
+// resuming. Limit both rows and empty ctrl inspected per turn.
 struct Cursor {
+  Word version = 0;
   unsigned region = 0;
   size_t group = 0;
   unsigned lane = 0;
   bool second = false;
-  bool read(const Generation& g, Stripes owned, auto& out, unsigned& count, unsigned limit) {
+  bool read(const Generation& g, Stripes owned, Wave& out, unsigned limit) {
     auto buckets = g.layout.buckets;
     region = std::max(region, owned.first);
     unsigned groups = 64;
@@ -56,10 +59,10 @@ struct Cursor {
       mask &= ~0u << lane;
       for (; mask; mask &= mask - 1) {
         lane = unsigned(std::countr_zero(mask));
-        if (count == limit)
+        if (out.size == limit)
           return false;
-        out.row(count++,
-                front ? g.decode(region, bucket, lane) : *back.entry(group - buckets, lane).record);
+        out.append(front ? g.decode(region, bucket, lane)
+                         : *back.entry(group - buckets, lane).record);
       }
       lane = 0;
       if (++group == buckets + back.group_count()) {

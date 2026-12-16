@@ -32,7 +32,8 @@ inline Field suffix_field(Field estimate, Layout from, Layout to) {
 class Store {
   std::mutex publication;
   std::atomic<Generation*> latest = nullptr;
-  std::atomic<bool> moving = false;
+  unsigned owners;
+  Layout initial;
 
   static void account(statistics& s, const Generation& g) {
     auto before = s.overflow_bytes;
@@ -47,8 +48,6 @@ class Store {
   }
 
  public:
-  Layout initial;
-  Assignment assignment;
   const Permutation mix;
   const Word salt;
   const bool map;
@@ -57,20 +56,31 @@ class Store {
   alignas(64) std::atomic<size_t> sessions = 0;
 
   Store(config c, bool with_values)
-      : initial(Layout::reserve(c.initial_capacity, c.workers)),
-        assignment{c.workers, initial.regions},
+      : owners(c.workers),
+        initial(Layout::reserve(c.initial_capacity, c.workers)),
         mix(c.seed ? c.seed : random_word()),
         salt(random_word()),
         map(with_values) {}
 
-  unsigned period() const noexcept {
+  unsigned families() const noexcept {
     if (!current)
       return initial.regions;
     return current->source ? current->source->layout.regions : current->layout.regions;
   }
 
+  // The assignment is fixed until the next externally synchronized
+  // handoff. A frozen team has many potential readers and one view.
+  void assign(Assignment next, bool read_only) noexcept {
+    if (!current && initial.regions != next.period)
+      initial = Layout(next.period, false);
+    if (current && current->source)
+      current->expect_owners(next.workers);
+    owners = next.workers;
+    frozen = read_only;
+  }
+
   Generation* observe() const noexcept {
-    if (frozen || assignment.workers == 1)
+    if (owners == 1)
       return current.get();
     return latest.load(std::memory_order_acquire);
   }
@@ -92,10 +102,12 @@ class Store {
   }
 
   bool review(Generation& g) {
-    if (moving.load(std::memory_order_acquire))
+    // A published generation cannot acquire another source. Once
+    // settled it can only lose its place as the current generation.
+    if (g.migrating())
       return false;
     std::unique_lock lock(publication, std::try_to_lock);
-    if (!lock || current.get() != &g || moving.load(std::memory_order_acquire))
+    if (!lock || current.get() != &g)
       return false;
     auto n = g.population.load(std::memory_order_relaxed);
     auto layout = g.layout;
@@ -108,21 +120,11 @@ class Store {
         v.bytes == g.packing.value.bytes)
       return false;
     auto next = std::make_unique<Generation>(layout, Packing(k, v), salt);
-    next->participants.store(assignment.workers, std::memory_order_relaxed);
     next->source = std::move(current);
+    next->expect_owners(owners);
     current = std::move(next);
-    moving.store(true, std::memory_order_release);
     latest.store(current.get(), std::memory_order_release);
     return true;
-  }
-
-  // Every owner participates, including those which had no requests
-  // during the transition. Nobody may acquire a source after its ack.
-  void release(Generation& g) noexcept {
-    if (g.participants.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-      g.source.reset();
-      moving.store(false, std::memory_order_release);
-    }
   }
 
   // Table-wide inspection requires quiescence. Live execution uses
