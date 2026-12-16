@@ -1,0 +1,53 @@
+// Copyright 2026 Ashton Six
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+
+namespace ikea::ht {
+struct config {
+  /// Expected live entries. Initial storage is chosen on the first write.
+  std::size_t initial_capacity = 0;
+  /// Public placement seed. Zero selects a fresh seed.
+  std::uint64_t seed = 0;
+  /// Maximum simultaneous probes. Affects execution, not submission.
+  unsigned probe_width = 256;
+};
+
+struct completion {
+  std::size_t submitted = 0, processed = 0, delivered = 0;
+  std::exception_ptr execution_error, callback_error;
+  explicit operator bool() const noexcept {
+    return processed == submitted && !execution_error && !callback_error;
+  }
+};
+
+template <class Key, class Value>
+struct result {
+  std::size_t index;
+  Key key;
+  bool found;
+  Value value;
+};
+
+struct statistics {
+  std::size_t storage_bytes = 0, ctrl_bytes = 0, overflow_bytes = 0, overflow_entries = 0;
+  std::size_t capacity = 0, worker_bytes = 0;
+  unsigned key_bytes = 0, value_bytes = 0;
+  std::size_t bytes() const noexcept { return storage_bytes + worker_bytes; }
+};
+
+namespace op {
+struct read {};
+struct assign {};
+struct edit {};
+struct remove {};
+inline constexpr read get;
+inline constexpr assign set;
+inline constexpr edit modify;
+inline constexpr remove erase;
+}  // namespace op
+enum class modify_action { keep, erase };
+}  // namespace ikea::ht
