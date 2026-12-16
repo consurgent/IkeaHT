@@ -32,6 +32,8 @@ constexpr Word ones(unsigned bits) {
 // Represent fixed-width payloads by their bits. Equality of keys is bit equality.
 template <class T>
 concept Payload = std::is_trivially_copyable_v<T> && sizeof(T) <= sizeof(Word);
+template <class T>
+concept ValueType = Payload<T> || std::is_same_v<T, void>;
 template <Payload T>
 Word bits(const T& x) noexcept {
   Word w = 0;

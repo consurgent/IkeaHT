@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <optional>
 #include <random>
@@ -65,14 +66,18 @@ struct Store {
   Word salt;
   std::unique_ptr<Generation> current;
   size_t count = 0;
-  explicit Store(config c)
+  const bool map;
+  bool frozen = false;
+  std::atomic<size_t> sessions = 0;
+  Store(config c, bool with_values)
       : layout(Layout::reserve(c.initial_capacity)),
         mix(c.seed ? c.seed : random_word()),
-        salt(random_word()) {}
+        salt(random_word()),
+        map(with_values) {}
   Generation& start(Wave w, bool assigned) {
     if (!current) {
       auto fmt =
-          estimate(layout, {w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{}, true);
+          estimate(layout, {w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{}, map);
       current = std::make_unique<Generation>(layout, fmt, salt);
     }
     return *current;
@@ -97,7 +102,7 @@ struct Store {
 
 // Only one worker drives a producer. Closing during a callback queues
 // the session, but cannot retire anything borrowed by the active call.
-class Worker {
+class alignas(64) Worker {
   Scratch input;
   Command* command = nullptr;
   size_t base = 0;
@@ -120,7 +125,6 @@ class Worker {
  public:
   Store& store;
   unsigned width;
-  size_t pending = 0;
   Reader reader;
   Writer writer;
   struct Call {
@@ -148,8 +152,11 @@ class Worker {
     last = s.get();
   }
 
-  void progress() {
+  bool active() const { return entered; }
+
+  bool progress() {
     Call guard(*this);
+    bool work = used;
     run_pending();
     if (ready) {
       auto s = std::move(ready);
@@ -157,8 +164,10 @@ class Worker {
       if (!ready)
         last = nullptr;
       s->complete();
-      --pending;
+      store.sessions.fetch_sub(1, std::memory_order_release);
+      return true;
     }
+    return work;
   }
 
   // An individual append to the current partial neither executes work

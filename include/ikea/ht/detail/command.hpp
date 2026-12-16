@@ -12,9 +12,28 @@ class Operation final : public Command {
   [[no_unique_address]] Edit edit;
   [[no_unique_address]] Result visitor;
   static constexpr bool reporting = !std::is_same_v<Result, Silent>;
+  static constexpr bool set = std::is_void_v<V>;
+  static constexpr bool fold = std::is_same_v<Action, op::fold>;
+
+  template <class... Args>
+  Answer update(K key, Answer before, Args... args) const noexcept {
+    static_assert(std::is_nothrow_invocable_v<const Edit&, K, bool, V&, Args...>,
+                  "a modifier must be const-invocable and noexcept");
+    auto value = object<V>(before.value);
+    using R = std::invoke_result_t<const Edit&, K, bool, V&, Args...>;
+    if constexpr (std::is_void_v<R>)
+      std::invoke(edit, std::move(key), bool(before.found), value, std::move(args)...);
+    else {
+      static_assert(std::is_same_v<R, modify_action>, "a modifier returns void or modify_action");
+      if (std::invoke(edit, std::move(key), bool(before.found), value, std::move(args)...) ==
+          modify_action::erase)
+        return {};
+    }
+    return {bits(value), true};
+  }
 
  public:
-  static constexpr bool assigned = std::is_same_v<Action, op::assign>;
+  static constexpr bool assigned = !set && (std::is_same_v<Action, op::assign> || fold);
   template <class E, class F>
   Operation(Session& s, E&& e, F&& f)
       : Command(s), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
@@ -34,26 +53,23 @@ class Operation final : public Command {
       } else {
         auto& g = store.start(w, assigned);
         auto change = [&](unsigned i, Answer previous) noexcept -> Answer {
-          if constexpr (assigned)
-            return {w.values[i], true};
-          else if constexpr (std::is_same_v<Action, op::remove>)
+          if constexpr (std::is_same_v<Action, op::assign>) {
+            if constexpr (set)
+              return {0, true};
+            else
+              return {w.values[i], true};
+          } else if constexpr (std::is_same_v<Action, op::remove>)
             return {};
           else {
-            static_assert(std::is_nothrow_invocable_v<const Edit&, K, bool, V&>,
-                          "a modifier must be const-invocable and noexcept");
             auto key = object<K>(store.mix.key(w.codes[i]));
-            auto value = object<V>(previous.value);
-            using R = std::invoke_result_t<const Edit&, K, bool, V&>;
-            if constexpr (std::is_void_v<R>)
-              std::invoke(std::as_const(edit), std::move(key), bool(previous.found), value);
-            else {
-              static_assert(std::is_same_v<R, modify_action>,
-                            "a modifier returns void or modify_action");
-              if (std::invoke(std::as_const(edit), std::move(key), bool(previous.found), value) ==
-                  modify_action::erase)
-                return {};
-            }
-            return {bits(value), true};
+            if constexpr (set) {
+              static_assert(std::is_nothrow_invocable_r_v<bool, const Edit&, K, bool>,
+                            "a set modifier must be nonthrowing and return membership");
+              return {0, std::invoke(std::as_const(edit), std::move(key), bool(previous.found))};
+            } else if constexpr (fold)
+              return update(std::move(key), previous, object<V>(w.values[i]));
+            else
+              return update(std::move(key), previous);
           }
         };
         worker.writer.write<reporting>(g, w, store.count, done, change);
@@ -67,8 +83,12 @@ class Operation final : public Command {
       state.delivered += done;
       for (unsigned i = 0; i < done; ++i) {
         try {
-          std::invoke(visitor, result<K, V>{base + i, object<K>(store.mix.key(w.codes[i])),
-                                            bool(w.found[i]), object<V>(w.values[i])});
+          auto key = object<K>(store.mix.key(w.codes[i]));
+          if constexpr (set)
+            std::invoke(visitor, result<K>{base + i, key, bool(w.found[i])});
+          else
+            std::invoke(visitor,
+                        result<K, V>{base + i, key, bool(w.found[i]), object<V>(w.values[i])});
         } catch (...) {
           if (!state.callback_error)
             state.callback_error = std::current_exception();
@@ -80,8 +100,9 @@ class Operation final : public Command {
 
 // The token outlives the command after completion. Check it before
 // dereferencing the worker or the callable, even for an empty span.
-template <class K, class V, class Op>
+template <class K, class Value, class Op>
 class Binding {
+  using V = std::conditional_t<std::is_void_v<Value>, byte, Value>;
   std::shared_ptr<Session> token;
   Op* op;
   size_t issue(std::span<const K> keys, std::span<const V> values) const {

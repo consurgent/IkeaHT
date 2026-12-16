@@ -24,12 +24,20 @@ struct completion {
   }
 };
 
-template <class Key, class Value>
+/// Indexed answer to a read or the prior state before an edit.
+template <class Key, class Value = void>
 struct result {
   std::size_t index;
   Key key;
   bool found;
   Value value;
+};
+
+template <class Key>
+struct result<Key, void> {
+  std::size_t index;
+  Key key;
+  bool found;
 };
 
 struct statistics {
@@ -43,10 +51,12 @@ namespace op {
 struct read {};
 struct assign {};
 struct edit {};
+struct fold {};
 struct remove {};
 inline constexpr read get;
 inline constexpr assign set;
 inline constexpr edit modify;
+inline constexpr fold combine;
 inline constexpr remove erase;
 }  // namespace op
 enum class modify_action { keep, erase };
