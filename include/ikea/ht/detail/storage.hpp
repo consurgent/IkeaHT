@@ -97,6 +97,14 @@ class Generation {
   Overflow& overflow(Word code) const { return backs[layout.region(code)]; }
   const Overflow& at(unsigned region) const { return backs[region]; }
 
+  unsigned occupied(unsigned bucket) const { return ~ctrl[bucket].vacant(); }
+  Record decode(unsigned region, unsigned bucket, unsigned lane) const {
+    auto fp = Ctrl::fp(ctrl[bucket].lanes[lane]);
+    auto* slot =
+        slots.get() + (size_t(bucket) * Layout::lanes + lane) * packing.stride + region * guard;
+    return {layout.code(bucket, fp, packing.suffix(slot)), packing.read(slot)};
+  }
+
   Probe probe(Word code) const {
     unsigned bucket = layout.bucket(code);
     auto offset = size_t(bucket) * Layout::lanes * packing.stride + layout.region(code) * guard;

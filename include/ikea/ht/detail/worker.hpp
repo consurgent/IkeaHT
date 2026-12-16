@@ -19,7 +19,10 @@ struct Command {
   std::unique_ptr<Command> next;
   explicit Command(Session& s) : session(s) {}
   virtual ~Command() = default;
-  virtual void execute(Worker&, Wave, size_t) noexcept = 0;
+  // Only application of a request may cross to the owner. The producer
+  // alone delivers rows and changes session accounting.
+  virtual void apply(Worker&, Wave, unsigned&) const = 0;
+  virtual void deliver(Wave, size_t, const size_t* = nullptr) noexcept = 0;
 };
 
 struct Session {
@@ -27,6 +30,7 @@ struct Session {
   completion status;
   std::unique_ptr<Command> commands;
   std::shared_ptr<Session> next;
+  size_t outstanding = 0;
   bool closed = false;
   explicit Session(Worker& worker) : producer(worker) {}
   virtual void complete() noexcept = 0;
@@ -111,20 +115,67 @@ class alignas(64) Worker {
   std::shared_ptr<Session> ready;
   Session* last = nullptr;
 
+  struct Traversal {
+    Command* op = nullptr;
+    size_t index = 0;
+    Word version = 0;
+    Cursor cursor;
+  } scan;
+
+  void local(Command& op, Wave w, size_t index) noexcept {
+    auto& state = op.session.status;
+    unsigned done = 0;
+    try {
+      op.apply(*this, w, done);
+    } catch (...) {
+      if (!state.execution_error)
+        state.execution_error = std::current_exception();
+    }
+    state.processed += done;
+    w.size = done;
+    op.deliver(w, index);
+  }
+
   void run_pending() noexcept {
     if (used) {
       auto mix = store.mix;
       for (unsigned i = 0; i < used; ++i)
         input.codes[i] = mix(input.codes[i]);
-      command->execute(*this, input.view(used), base);
+      local(*command, input.view(used), base);
       used = 0;
       command = nullptr;
     }
   }
 
+  void fragment() noexcept {
+    assert(!used && scan.op);
+    auto& s = scan.op->session;
+    if (scan.version != version) {
+      s.status.scan_interrupted = true;
+    } else {
+      unsigned rows = 0;
+      bool end = !store.current || scan.cursor.read(*store.current, input, rows, width);
+      scan.op->deliver(input.view(rows), scan.index);
+      if (!end)
+        return;
+      ++s.status.processed;
+    }
+    --s.outstanding;
+    scan.op = nullptr;
+  }
+
+  void enqueue(const std::shared_ptr<Session>& s) noexcept {
+    if (last)
+      last->next = s;
+    else
+      ready = s;
+    last = s.get();
+  }
+
  public:
   Store& store;
   unsigned width;
+  Word version = 0;
   Reader reader;
   Writer writer;
   struct Call {
@@ -145,29 +196,45 @@ class alignas(64) Worker {
     if (s->closed)
       return;
     s->closed = true;
-    if (last)
-      last->next = s;
-    else
-      ready = s;
-    last = s.get();
+    enqueue(s);
   }
 
   bool active() const { return entered; }
 
   bool progress() {
     Call guard(*this);
-    bool work = used;
+    bool work = used || scan.op;
     run_pending();
+    if (scan.op)
+      fragment();
     if (ready) {
       auto s = std::move(ready);
       ready = std::move(s->next);
       if (!ready)
         last = nullptr;
+      if (s->outstanding) {
+        enqueue(s);
+        return work;
+      }
       s->complete();
       store.sessions.fetch_sub(1, std::memory_order_release);
       return true;
     }
     return work;
+  }
+
+  size_t traverse(Command& op) {
+    Call guard(*this);
+    auto& s = op.session;
+    if (s.status.submitted == std::numeric_limits<size_t>::max())
+      throw std::length_error("submission index overflow");
+    auto index = s.status.submitted++;
+    run_pending();
+    while (scan.op)
+      fragment();
+    ++s.outstanding;
+    scan = {&op, index, version, {}};
+    return index;
   }
 
   // An individual append to the current partial neither executes work
@@ -198,6 +265,10 @@ class alignas(64) Worker {
       return index;
     if (command && command != &cmd)
       run_pending();
+    // A following submission by the scanning handle has to observe
+    // the scan's position in its FIFO. Other sessions can interleave.
+    while (scan.op && &scan.op->session == &cmd.session)
+      fragment();
     auto mix = store.mix;
     size_t offset = 0;
     while (offset < keys.size()) {
@@ -207,7 +278,7 @@ class alignas(64) Worker {
         if (!values.empty())
           for (unsigned j = 0; j < width; ++j)
             input.values[j] = bits(values[offset + j]);
-        cmd.execute(*this, input.view(width), index + offset);
+        local(cmd, input.view(width), index + offset);
         offset += width;
         continue;
       }

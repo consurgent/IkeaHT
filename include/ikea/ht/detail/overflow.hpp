@@ -56,6 +56,9 @@ class Overflow {
   }
 
  public:
+  size_t group_count() const { return groups; }
+  unsigned occupied(size_t j) const { return ~ctrl[j].equal(0) & 0x7fff; }
+  Record& at(size_t j, unsigned i) const { return slots[15 * j + i]; }
   size_t size() const { return count; }
   size_t bytes() const { return groups * (sizeof(BackCtrl) + 15 * sizeof(Record)); }
   Record* find(Word code, Word salt) const noexcept {

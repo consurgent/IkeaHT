@@ -38,57 +38,59 @@ class Operation final : public Command {
   Operation(Session& s, E&& e, F&& f)
       : Command(s), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
 
-  void execute(Worker& worker, Wave w, size_t base) noexcept override {
+  static constexpr bool traversal = std::is_same_v<Action, op::traverse>;
+  void apply(Worker& worker, Wave w, unsigned& done) const override {
     auto& store = worker.store;
-    auto& state = session.status;
-    unsigned done = 0;
-    try {
-      if constexpr (std::is_same_v<Action, op::read>) {
-        if (store.current)
-          worker.reader.read(*store.current, w);
-        else
-          for (unsigned i = 0; i < w.size; ++i)
-            w.answer(i, {});
-        done = w.size;
-      } else {
-        auto& g = store.start(w, assigned);
-        auto change = [&](unsigned i, Answer previous) noexcept -> Answer {
-          if constexpr (std::is_same_v<Action, op::assign>) {
-            if constexpr (set)
-              return {0, true};
-            else
-              return {w.values[i], true};
-          } else if constexpr (std::is_same_v<Action, op::remove>)
-            return {};
-          else {
-            auto key = object<K>(store.mix.key(w.codes[i]));
-            if constexpr (set) {
-              static_assert(std::is_nothrow_invocable_r_v<bool, const Edit&, K, bool>,
-                            "a set modifier must be nonthrowing and return membership");
-              return {0, std::invoke(std::as_const(edit), std::move(key), bool(previous.found))};
-            } else if constexpr (fold)
-              return update(std::move(key), previous, object<V>(w.values[i]));
-            else
-              return update(std::move(key), previous);
-          }
-        };
-        worker.writer.write<reporting>(g, w, store.count, done, change);
-      }
-    } catch (...) {
-      if (!state.execution_error)
-        state.execution_error = std::current_exception();
-    }
-    state.processed += done;
-    if constexpr (reporting) {
-      state.delivered += done;
-      for (unsigned i = 0; i < done; ++i) {
-        try {
-          auto key = object<K>(store.mix.key(w.codes[i]));
+    if constexpr (traversal) {
+      std::terminate();
+    } else if constexpr (std::is_same_v<Action, op::read>) {
+      if (store.current)
+        worker.reader.read(*store.current, w);
+      else
+        for (unsigned i = 0; i < w.size; ++i)
+          w.answer(i, {});
+      done = w.size;
+    } else {
+      auto& g = store.start(w, assigned);
+      auto change = [&](unsigned i, Answer previous) noexcept -> Answer {
+        if constexpr (std::is_same_v<Action, op::assign>) {
           if constexpr (set)
-            std::invoke(visitor, result<K>{base + i, key, bool(w.found[i])});
+            return {0, true};
+          else
+            return {w.values[i], true};
+        } else if constexpr (std::is_same_v<Action, op::remove>)
+          return {};
+        else {
+          auto key = object<K>(store.mix.key(w.codes[i]));
+          if constexpr (set) {
+            static_assert(std::is_nothrow_invocable_r_v<bool, const Edit&, K, bool>,
+                          "a set modifier must be nonthrowing and return membership");
+            return {0, std::invoke(std::as_const(edit), std::move(key), bool(previous.found))};
+          } else if constexpr (fold)
+            return update(std::move(key), previous, object<V>(w.values[i]));
+          else
+            return update(std::move(key), previous);
+        }
+      };
+      ++worker.version;
+      worker.writer.write<reporting>(g, w, store.count, done, change);
+    }
+  }
+
+  void deliver(Wave w, size_t base, const size_t* positions) noexcept override {
+    if constexpr (reporting) {
+      auto& state = session.status;
+      auto mix = session.producer.store.mix;
+      state.delivered += w.size;
+      for (unsigned i = 0; i < w.size; ++i) {
+        try {
+          auto key = object<K>(mix.key(w.codes[i]));
+          auto index = traversal ? base : positions ? positions[i] : base + i;
+          if constexpr (set)
+            std::invoke(visitor, result<K>{index, key, bool(w.found[i])});
           else
             std::invoke(visitor,
-                        result<K, V>{base + i, key, bool(w.found[i]), object<V>(w.values[i])});
+                        result<K, V>{index, key, bool(w.found[i]), object<V>(w.values[i])});
         } catch (...) {
           if (!state.callback_error)
             state.callback_error = std::current_exception();
@@ -115,14 +117,20 @@ class Binding {
 
  public:
   Binding(const std::shared_ptr<Session>& s, Op* op) : token(s), op(op) {}
+  size_t operator()() const
+    requires(Op::traversal)
+  {
+    token->check();
+    return token->producer.traverse(*op);
+  }
   size_t operator()(const K& key) const
-    requires(!Op::assigned)
+    requires(!Op::assigned && !Op::traversal)
   {
     token->check();
     return token->producer.append<false>(*op, bits(key), 0);
   }
   size_t operator()(std::span<const K> keys) const
-    requires(!Op::assigned)
+    requires(!Op::assigned && !Op::traversal)
   {
     return issue(keys, {});
   }

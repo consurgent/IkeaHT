@@ -18,10 +18,49 @@ struct Wave {
   }
 };
 
-struct Scratch {
-  Word codes[wave_limit], values[wave_limit];
-  uint8_t found[wave_limit];
+template <unsigned capacity>
+struct Columns {
+  Word codes[capacity], values[capacity];
+  uint8_t found[capacity];
   Wave view(unsigned n) { return {codes, values, found, n}; }
+  void row(unsigned i, Record r) {
+    codes[i] = r.code;
+    values[i] = r.value;
+    found[i] = true;
+  }
+};
+using Scratch = Columns<wave_limit>;
+
+// Indices survive a yield. A caller has to check the owner's version
+// before resuming. Limit both rows and empty ctrl inspected per turn.
+struct Cursor {
+  unsigned region = 0;
+  size_t group = 0;
+  unsigned lane = 0;
+  template <unsigned n>
+  bool read(const Generation& g, Columns<n>& out, unsigned& count, unsigned limit) {
+    auto buckets = g.layout.buckets;
+    unsigned groups = 64;
+    while (region < g.layout.regions && groups--) {
+      auto& back = g.at(region);
+      bool front = group < buckets;
+      unsigned bucket = region * buckets + unsigned(group);
+      unsigned mask = front ? g.occupied(bucket) : back.occupied(group - buckets);
+      mask &= ~0u << lane;
+      for (; mask; mask &= mask - 1) {
+        lane = unsigned(std::countr_zero(mask));
+        if (count == limit)
+          return false;
+        out.row(count++, front ? g.decode(region, bucket, lane) : back.at(group - buckets, lane));
+      }
+      lane = 0;
+      if (++group == buckets + back.group_count()) {
+        group = 0;
+        ++region;
+      }
+    }
+    return region == g.layout.regions;
+  }
 };
 
 struct Probes {

@@ -18,7 +18,7 @@ class handle {
       throw std::logic_error("binding on an empty handle");
     token->check();
     detail::Worker::Call guard(token->producer);
-    if constexpr (!std::is_same_v<Action, op::read>)
+    if constexpr (!std::is_same_v<Action, op::read> && !std::is_same_v<Action, op::traverse>)
       if (token->producer.store.frozen)
         throw std::logic_error("cannot bind an edit on a frozen table");
     using Op = detail::Operation<Key, Value, Action, std::decay_t<E>, std::decay_t<F>>;
@@ -50,6 +50,13 @@ class handle {
   template <class F>
   auto bind(op::read, F&& f) {
     return install<op::read>(detail::Silent{}, std::forward<F>(f));
+  }
+  /// Call the binding with no arguments to visit all entries. Each row
+  /// carries the scan's index. An intervening write from another handle
+  /// can interrupt delivery. Check completion before using the traversal.
+  template <class F>
+  auto bind(op::traverse, F&& f) {
+    return install<op::traverse>(detail::Silent{}, std::forward<F>(f));
   }
   /// Insert set members or assign map values. A visitor can receive each prior state.
   template <class F = detail::Silent>

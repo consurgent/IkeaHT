@@ -19,8 +19,11 @@ struct config {
 struct completion {
   std::size_t submitted = 0, processed = 0, delivered = 0;
   std::exception_ptr execution_error, callback_error;
+  /// A traversal lost its position to a write or storage change. Keep
+  /// previously delivered rows only if a partial traversal is acceptable.
+  bool scan_interrupted = false;
   explicit operator bool() const noexcept {
-    return processed == submitted && !execution_error && !callback_error;
+    return processed == submitted && !execution_error && !callback_error && !scan_interrupted;
   }
 };
 
@@ -53,11 +56,13 @@ struct assign {};
 struct edit {};
 struct fold {};
 struct remove {};
+struct traverse {};
 inline constexpr read get;
 inline constexpr assign set;
 inline constexpr edit modify;
 inline constexpr fold combine;
 inline constexpr remove erase;
+inline constexpr traverse scan;
 }  // namespace op
 enum class modify_action { keep, erase };
 }  // namespace ikea::ht
