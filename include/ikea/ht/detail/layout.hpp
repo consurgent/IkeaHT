@@ -11,9 +11,13 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+#include <immintrin.h>
+#endif
 
 namespace ikea::ht::detail {
 using Word = std::uint64_t;
+static_assert(std::endian::native == std::endian::little, "IkeaHT requires little-endian storage");
 using std::byte;
 using std::size_t;
 using std::uint16_t;
@@ -162,6 +166,25 @@ struct Packing {
   }
   Word suffix(const byte* slot) const { return (load(slot) & key.mask) + key.base; }
   Word read(const byte* slot) const { return (load(slot + key.bytes) & value.mask) + value.base; }
+  // Store exactly n little-endian bytes. The two stores may overlap
+  // inside the same field. Nothing beyond its end is overwritten.
+  static void store(byte* p, Word x, unsigned n) {
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+    _mm_mask_storeu_epi8(p, (1u << n) - 1, _mm_cvtsi64_si128(x));
+#else
+    if (n >= 4) {
+      auto last = x >> ((n - 4) * 8);
+      std::memcpy(p, &x, 4);
+      std::memcpy(p + n - 4, &last, 4);
+    } else if (n >= 2) {
+      auto last = x >> ((n - 2) * 8);
+      std::memcpy(p, &x, 2);
+      std::memcpy(p + n - 2, &last, 2);
+    } else if (n)
+      *p = byte(x);
+#endif
+  }
+  void update(byte* slot, Word v) const { store(slot + key.bytes, v - value.base, value.bytes); }
   // Only the bytes of this slot may be written. Two overlapping words
   // cover wide records. The common bytes have the same value in both.
   void write(byte* slot, Word suffix, Word v) const {
@@ -170,11 +193,11 @@ struct Packing {
     Word first = k | (v << (8 * key.bytes));
     if (stride >= 8) {
       auto offset = stride - 8;
-      Word last = (k >> (8 * offset)) | ((v << (8 * (8 - value.bytes))));
+      Word last = (k >> (8 * offset)) | (v << (8 * (8 - value.bytes)));
       std::memcpy(slot, &first, 8);
       std::memcpy(slot + offset, &last, 8);
     } else {
-      std::memcpy(slot, &first, stride);
+      store(slot, first, stride);
     }
   }
 };

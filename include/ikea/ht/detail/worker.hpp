@@ -30,9 +30,12 @@ struct Session {
   explicit Session(Worker& worker) : producer(worker) {}
   virtual void complete() noexcept = 0;
   virtual ~Session() = default;
+  [[noreturn, gnu::noinline]] static void reject() {
+    throw std::logic_error("submission on a closed handle");
+  }
   void check() const {
-    if (closed)
-      throw std::logic_error("submission on a closed handle");
+    if (closed) [[unlikely]]
+      reject();
   }
 };
 
@@ -105,6 +108,9 @@ class Worker {
 
   void run_pending() noexcept {
     if (used) {
+      auto mix = store.mix;
+      for (unsigned i = 0; i < used; ++i)
+        input.codes[i] = mix(input.codes[i]);
       command->execute(*this, input.view(used), base);
       used = 0;
       command = nullptr;
@@ -155,8 +161,24 @@ class Worker {
     }
   }
 
-  template <class Op, class K, class V>
-  size_t submit(Op& cmd, std::span<const K> keys, std::span<const V> values) {
+  // An individual append to the current partial neither executes work
+  // nor calls user code. Leave mixing for the whole column.
+  template <bool assigned>
+  size_t append(Command& op, Word key, Word operand) {
+    auto& count = op.session.status.submitted;
+    if (command == &op && !entered && used + 1 < width &&
+        count != std::numeric_limits<size_t>::max()) [[likely]] {
+      input.codes[used] = key;
+      if constexpr (assigned)
+        input.values[used] = operand;
+      ++used;
+      return count++;
+    }
+    return submit(op, Words(&key, 1), assigned ? Words(&operand, 1) : Words{});
+  }
+
+  template <class K, class V>
+  size_t submit(Command& cmd, std::span<const K> keys, std::span<const V> values) {
     Call guard(*this);
     auto& count = cmd.session.status.submitted;
     if (keys.size() > std::numeric_limits<size_t>::max() - count)
@@ -170,23 +192,30 @@ class Worker {
     auto mix = store.mix;
     size_t offset = 0;
     while (offset < keys.size()) {
+      if (!used && keys.size() - offset >= width) {
+        for (unsigned j = 0; j < width; ++j)
+          input.codes[j] = mix(bits(keys[offset + j]));
+        if (!values.empty())
+          for (unsigned j = 0; j < width; ++j)
+            input.values[j] = bits(values[offset + j]);
+        cmd.execute(*this, input.view(width), index + offset);
+        offset += width;
+        continue;
+      }
       if (!used) {
         command = &cmd;
         base = index + offset;
       }
       unsigned n = unsigned(std::min<size_t>(width - used, keys.size() - offset));
       for (unsigned j = 0; j < n; ++j)
-        input.codes[used + j] = mix(bits(keys[offset + j]));
-      if constexpr (Op::assigned)
+        input.codes[used + j] = bits(keys[offset + j]);
+      if (!values.empty())
         for (unsigned j = 0; j < n; ++j)
           input.values[used + j] = bits(values[offset + j]);
       offset += n;
       used += n;
-      if (used == width) {
-        cmd.execute(*this, input.view(used), base);
-        used = 0;
-        command = nullptr;
-      }
+      if (used == width)
+        run_pending();
     }
     return index;
   }

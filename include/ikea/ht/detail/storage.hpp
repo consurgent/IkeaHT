@@ -40,6 +40,13 @@ inline void prefetch(const void* p) {
   (void)p;
 #endif
 }
+inline void prefetch_write(const void* p) {
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_prefetch(p, 1);
+#else
+  (void)p;
+#endif
+}
 
 struct Probe {
   Ctrl* ctrl;
@@ -137,7 +144,7 @@ class Generation {
     }
     if (packing.key.fits(p.suffix()) && packing.value.fits(value)) {
       if (pos.found()) {
-        packing.write(p.slot(pos.lane, packing), p.suffix(), value);
+        packing.update(p.slot(pos.lane, packing), value);
         return;
       }
       if (auto free = p.ctrl->vacant()) {

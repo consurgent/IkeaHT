@@ -54,57 +54,59 @@ class Reader {
     const auto fmt = g.packing;
     uint8_t active[wave_limit], correction[wave_limit];
     unsigned selected = 0, deferred = 0;
-    if (predicted == Use::sparse) {
+    bool dense = predicted == Use::dense;
+    if (!dense) {
+      std::fill_n(w.values, w.size, 0);
+      std::fill_n(w.found, w.size, 0);
       for (unsigned i = 0; i < w.size; ++i) {
-        auto p = probes.rows[i];
-        auto m = p.hits();
-        if (m || p.maybe()) {
-          ++selected;
-          w.answer(i, g.before(p, g.locate(p, w.codes[i], m)));
-        } else
-          w.answer(i, {});
-      }
-    } else {
-      bool dense = predicted == Use::dense;
-      for (unsigned i = 0; i < w.size; ++i) {
-        auto& p = probes.rows[i];
-        unsigned m = p.hits();
-        bool possible = p.maybe();
-        active[selected] = uint8_t(i);
-        selected += (m != 0) | possible;
-        if (!dense && !m && !possible) {
-          w.answer(i, {});
-          continue;
-        }
-        // An empty mask selects a safe dummy lane. Bit 63 is
-        // unreachable in a real suffix and prevents a false hit.
-        p.slots = p.slot(std::countr_zero(m) & 31, fmt);
-        p.q = p.suffix() | (Word(!m) << 63);
-        Probes::issue_slot(fmt, p.slots);
-        correction[deferred] = uint8_t(i);
-        deferred += ((m & (m - 1)) != 0) | possible;
-      }
-      auto resolve = [&](unsigned i) {
         const auto& p = probes.rows[i];
-        bool ok = fmt.suffix(p.slots) == p.q;
-        auto v = fmt.read(p.slots);
-        w.answer(i, {ok ? v : 0, ok});
-      };
-      if (dense)
-        for (unsigned i = 0; i < w.size; ++i)
-          resolve(i);
-      else
-        for (unsigned j = 0; j < selected; ++j)
-          resolve(active[j]);
-      for (unsigned j = 0; j < deferred; ++j) {
-        auto i = correction[j];
-        if (!w.found[i])
-          w.answer(i, g.lookup(w.codes[i]));
+        auto any = p.hits() | unsigned(p.maybe());
+        if (predicted == Use::selective) {
+          active[selected] = uint8_t(i);
+          selected += any != 0;
+        } else if (any)
+          active[selected++] = uint8_t(i);
       }
     }
+    auto predict = [&](unsigned i) {
+      auto& p = probes.rows[i];
+      auto m = p.hits();
+      unsigned spill = p.maybe();
+      if (dense)
+        selected += (m | spill) != 0;
+      if ((m & (m - 1)) | spill) [[unlikely]]
+        correction[deferred++] = uint8_t(i);
+      // A missed prediction selects a safe dummy lane. Bit 63
+      // cannot occur in a true suffix.
+      p.slots = p.slot(std::countr_zero(m) & 31, fmt);
+      p.q = p.suffix() | (Word(!m) << 63);
+      Probes::issue_slot(fmt, p.slots);
+    };
+    auto resolve = [&](unsigned i) {
+      const auto& p = probes.rows[i];
+      bool ok = fmt.suffix(p.slots) == p.q;
+      auto v = fmt.read(p.slots);
+      w.answer(i, {ok ? v : 0, ok});
+    };
+    if (dense) {
+      for (unsigned i = 0; i < w.size; ++i)
+        predict(i);
+      for (unsigned i = 0; i < w.size; ++i)
+        resolve(i);
+    } else {
+      for (unsigned j = 0; j < selected; ++j)
+        predict(active[j]);
+      for (unsigned j = 0; j < selected; ++j)
+        resolve(active[j]);
+    }
+    for (unsigned j = 0; j < deferred; ++j) {
+      auto i = correction[j];
+      if (!w.found[i])
+        w.answer(i, g.lookup(w.codes[i]));
+    }
     if (w.size >= 32)
-      predicted = selected * 16 <= w.size  ? Use::sparse
-                  : selected * 2 >= w.size ? Use::dense
+      predicted = selected * 32 <= w.size  ? Use::sparse
+                  : selected * 3 >= w.size ? Use::dense
                                            : Use::selective;
   }
 };
@@ -112,40 +114,86 @@ class Reader {
 // Address prediction is separate from ordered commit. No function is
 // invoked and no membership is assumed before its place in the stream.
 class Writer {
-  bool stage = false;
+  bool expect_hits = false;
+
+  // Ambiguous locations and unexpected membership use the same exact
+  // operation. A modifier runs once, even if publishing its result fails.
+  template <class Edit>
+  [[gnu::noinline]] static Answer exact(Generation& g, Wave w, unsigned i, size_t& count,
+                                        Edit& edit) {
+    auto code = w.codes[i];
+    auto p = g.probe(code);
+    auto pos = g.locate(p, code, p.hits());
+    auto before = g.before(p, pos);
+    auto after = edit(i, before);
+    if (after.found)
+      g.write(p, code, pos, after.value);
+    else
+      g.erase(p, code, pos);
+    count += int(after.found) - int(pos.found());
+    return before;
+  }
 
  public:
   template <bool report, class Edit>
   void write(Generation& g, Wave w, size_t& count, unsigned& done, Edit edit) {
     Probes probes;
     probes.issue(g, w);
-    if (stage) {
-      for (unsigned i = 0; i < w.size; ++i) {
-        auto p = probes.rows[i];
-        auto m = p.hits();
-        if (m)
-          Probes::issue_slot(g.packing, p.slot(std::countr_zero(m), g.packing));
-      }
+    const auto fmt = g.packing;
+    const bool replacing = expect_hits;
+    uint8_t predicted[wave_limit];
+    // Warm the address that will most often be written. A prediction
+    // of absence is never sufficient evidence to insert.
+    for (unsigned i = 0; i < w.size; ++i) {
+      auto p = probes.rows[i];
+      auto m = replacing ? p.hits() : p.ctrl->vacant();
+      auto lane = std::countr_zero(m) & 31;
+      predicted[i] = uint8_t(lane);
+      auto* slot = p.slot(lane, fmt);
+      prefetch_write(slot);
+      prefetch_write(slot + fmt.stride);
     }
     unsigned present = 0;
-    for (; done < w.size; ++done) {
-      auto i = done;
+    for (unsigned i = 0; i < w.size; ++i) {
       auto p = probes.rows[i];
-      auto code = w.codes[i];
-      auto pos = g.locate(p, code, p.hits());
-      auto before = g.before(p, pos);
-      auto after = edit(i, before);
-      if (after.found)
-        g.write(p, code, pos, after.value);
-      else
-        g.erase(p, code, pos);
-      present += pos.found();
-      count += int(after.found) - int(pos.found());
+      auto lane = predicted[i];
+      auto* slot = p.slot(lane, fmt);
+      done = i;
+      Answer before;
+      if (replacing && (unsigned(p.ctrl->matches(lane, p.q)) & (fmt.suffix(slot) == p.suffix()))) {
+        before = {fmt.read(slot), true};
+        auto after = edit(i, before);
+        if (after.found && fmt.value.fits(after.value)) [[likely]]
+          fmt.update(slot, after.value);
+        else if (after.found)
+          g.write(p, w.codes[i], {lane}, after.value);
+        else {
+          p.ctrl->erase(lane);
+          --count;
+        }
+      } else if (!(p.hits() | unsigned(p.maybe()))) {
+        auto after = edit(i, {});
+        if (after.found) {
+          auto free = p.ctrl->vacant();
+          if (unsigned(free != 0) & fmt.key.fits(p.suffix()) & fmt.value.fits(after.value))
+              [[likely]] {
+            auto j = std::countr_zero(free);
+            fmt.write(p.slot(j, fmt), p.suffix(), after.value);
+            p.ctrl->publish(j, p.q);
+          } else
+            g.write(p, w.codes[i], {}, after.value);
+          ++count;
+        }
+      } else {
+        before = exact(g, w, i, count, edit);
+      }
+      present += before.found;
       if constexpr (report)
         w.answer(i, before);
     }
+    done = w.size;
     if (w.size >= 32)
-      stage = present * 4 >= w.size;
+      expect_hits = present * 4 >= w.size;
   }
 };
 }  // namespace ikea::ht::detail

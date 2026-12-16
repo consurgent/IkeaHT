@@ -39,6 +39,9 @@ struct alignas(64) Ctrl {
   }
   static constexpr unsigned fp(Word q) { return unsigned(q) & (live - 1); }
   unsigned matches(Word q) const { return equal<summary - 1>(live | fp(q)); }
+  bool matches(unsigned lane, Word q) const {
+    return (lanes[lane] & (summary - 1)) == (live | fp(q));
+  }
   unsigned vacant() const { return equal<live>(0); }
   // Each summary bit belongs to the entire bucket, independent of lane occupancy.
   bool maybe(Word q) const { return lanes[q & 31] & summary; }

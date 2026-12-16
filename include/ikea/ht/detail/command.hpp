@@ -97,7 +97,8 @@ class Binding {
   size_t operator()(const K& key) const
     requires(!Op::assigned)
   {
-    return issue({&key, 1}, {});
+    token->check();
+    return token->producer.append<false>(*op, bits(key), 0);
   }
   size_t operator()(std::span<const K> keys) const
     requires(!Op::assigned)
@@ -107,7 +108,8 @@ class Binding {
   size_t operator()(const K& key, const V& value) const
     requires(Op::assigned)
   {
-    return issue({&key, 1}, {&value, 1});
+    token->check();
+    return token->producer.append<true>(*op, bits(key), bits(value));
   }
   size_t operator()(std::span<const K> keys, std::span<const V> values) const
     requires(Op::assigned)
