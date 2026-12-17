@@ -6,12 +6,13 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
-#include "ht/detail/binding.hpp"
 #include "ht/detail/layout.hpp"
+#include "ht/detail/operation.hpp"
 #include "ht/detail/session.hpp"
 #include "ht/detail/store.hpp"
 #include "ht/detail/team.hpp"
@@ -46,6 +47,54 @@ class routing {
   bool operator==(const routing&) const = default;
 };
 
+/// A copyable callable returned by handle::bind. The operation fixes
+/// its inputs. Pass a key, a key and operand, or no arguments for a scan.
+/// Copies share one callback and index sequence. A copy can outlive
+/// the handle, but submitting through it after close throws std::logic_error.
+template <class Action, detail::Payload... Columns>
+class binding {
+  template <detail::Payload, detail::ValueType>
+  friend class handle;
+  std::shared_ptr<detail::Session> session;
+  detail::Command* command;
+
+  binding(std::shared_ptr<detail::Session> s, detail::Command* cmd)
+      : session(std::move(s)), command(cmd) {}
+
+  template <class K, class V = std::byte>
+  std::size_t submit(std::span<const K> keys, std::span<const V> values = {}) const {
+    session->check();
+    if constexpr (sizeof...(Columns) == 2)
+      if (keys.size() != values.size())
+        throw std::invalid_argument("key and value counts differ");
+    return session->producer.submit(*command, keys, values);
+  }
+
+ public:
+  /// Make an alias. Moving a binding also leaves the original usable.
+  binding(const binding&) noexcept = default;
+  /// Replace this alias. Previously submitted requests still run.
+  binding& operator=(const binding&) noexcept = default;
+  /// Queue one request and return its index within the handle. Call a
+  /// scan with no arguments. All rows in that scan share its index.
+  std::size_t operator()(const Columns&... row) const {
+    if constexpr (sizeof...(Columns) == 0) {
+      session->check();
+      return session->producer.traverse(*command);
+    } else
+      return detail::Worker::append<sizeof...(Columns) == 2>(*session, command,
+                                                             detail::bits(row)...);
+  }
+  /// Submit equal-length columns and return the first index. An empty
+  /// span returns the next index. Unequal lengths throw std::invalid_argument.
+  /// Inputs are borrowed until return. Results may arrive later.
+  std::size_t operator()(std::span<const Columns>... columns) const
+    requires(sizeof...(Columns) > 0)
+  {
+    return submit(columns...);
+  }
+};
+
 /// A move-only sequence of submissions driven by one producer. Bind once
 /// and call the returned object with individual requests or spans. Requests
 /// on the same key execute in submission order within this handle. Results
@@ -75,28 +124,48 @@ class handle {
     auto fresh =
         std::make_unique<Op>(*pending.session, std::forward<E>(edit), std::forward<F>(result));
     auto* command = pending.attach(std::move(fresh));
-    return detail::Binding<Key, Value, Action>(std::move(pending.session), command);
+    if constexpr (std::is_same_v<Action, op::scan_t>)
+      return binding<Action>(std::move(pending.session), command);
+    else if constexpr (detail::has_operand<Value, Action>)
+      return binding<Action, Key, Value>(std::move(pending.session), command);
+    else
+      return binding<Action, Key>(std::move(pending.session), command);
   }
 
  public:
   /// Transfer admission. Existing bindings still address the same sequence.
   handle(handle&&) = default;
-  /// Close any replaced sequence before transferring admission.
+  /// Release the old sequence as on destruction, then take the new one.
   handle& operator=(handle&& other) noexcept {
     if (this != &other) {
-      close();
+      detail::Worker::release(token);
       token = std::move(other.token);
     }
     return *this;
   }
-  /// Close without waiting. The producer must still drive completion.
-  ~handle() { close(); }
+  /// Drop an unused, open handle without notification. Once a request
+  /// has been accepted, destruction closes without waiting. The producer
+  /// must still drive completion and keep callback references alive.
+  ~handle() { detail::Worker::release(token); }
   /// Stop admission and dispatch partial boxes without waiting or calling
   /// user code. A call in progress finishes its admitted input first. Local
-  /// tails can execute on the next progress call. Repeated calls are harmless.
+  /// tails can execute on the next progress call. Even an empty sequence
+  /// completes through progress. Repeated calls are harmless.
   void close() noexcept {
-    if (token && !token->closed)
+    if (token && !token->closed())
       token->producer.close(token);
+  }
+  /// On the producer, true after delivery and any finish callback return.
+  /// False for an open, unfinished or moved-from handle.
+  [[nodiscard]] bool done() const noexcept {
+    return token && token->phase == detail::Session::Phase::done;
+  }
+  /// Copy this handle's final counts and errors. Test the returned completion
+  /// for success. Throws std::logic_error unless done() is true.
+  [[nodiscard]] completion outcome() const {
+    if (!done())
+      throw std::logic_error("IkeaHT handle has no completed outcome");
+    return token->status;
   }
 
   /// Read keys. The producer calls f(result<Key, Value>) for each executed
@@ -122,7 +191,8 @@ class handle {
   }
   /// Invoke edit at ordered commit. It must be const-callable, nonthrowing
   /// and safe on concurrent owners. Maps pass (key, found, value&), initially
-  /// zero bits on a miss. Return void to store the value or a modify_action.
+  /// zero bits on a miss. Take the value as V& or auto&. Return void to
+  /// store the value or a modify_action to choose membership.
   /// Sets pass (key, found) and use the returned bool as the new membership.
   /// The optional producer visitor receives the state before the edit.
   template <class E, class F = detail::Silent>
@@ -131,6 +201,7 @@ class handle {
   }
   /// Like modify, with a separate map operand per request. Concurrent owners
   /// invoke the same const, nonthrowing edit(key, found, value&, operand).
+  /// The value must be a writable lvalue reference. The operand is a copy.
   /// The optional producer visitor receives the prior state.
   template <class E, class F = detail::Silent>
     requires(!std::is_void_v<Value>)
@@ -146,8 +217,9 @@ class handle {
 };
 
 /// A fixed-width map or, with Value omitted, a set. Keys compare by bits.
-/// Use padding-free, trivially copyable types of at most eight bytes. The
-/// all-zero representation must be a valid map value.
+/// Use unqualified, trivially copyable types of at most eight bytes with
+/// unique object representations, or a scalar floating-point type of that
+/// size. The all-zero representation must be a valid map value.
 ///
 /// The application drives the workers. Give each worker one exclusive
 /// driver, including calls through its handles and bindings. Synchronize
@@ -155,6 +227,15 @@ class handle {
 template <detail::Payload Key, detail::ValueType Value = void>
 class table {
   detail::Team team;
+
+  template <class Session, class... Args>
+  handle<Key, Value> start(unsigned index, Args&&... args) {
+    auto& worker = team.at(index);
+    detail::Worker::Call guard(worker);
+    auto s = std::make_shared<Session>(worker, std::forward<Args>(args)...);
+    team.store.sessions.fetch_add(1, std::memory_order_relaxed);
+    return handle<Key, Value>(std::move(s));
+  }
 
  public:
   /// Allocate workers and any transport. Storage is lazy. Invalid settings
@@ -202,25 +283,31 @@ class table {
   /// transport request throws std::length_error. On failure the original
   /// team and its progress remain intact.
   [[nodiscard]] bool resize_shards(unsigned n) { return team.resize(n); }
-  /// Prepare on worker zero. Own the nonthrowing finish(completion) until
-  /// all accepted requests and their result deliveries are accounted for.
+  /// Start a sequence on the given worker, defaulting to worker zero.
+  /// Bind operations, submit, close and drive progress. Inspect the handle's
+  /// outcome() after completion. Allocation can throw. An invalid worker
+  /// throws std::out_of_range. Setup alone creates no duty to drive progress
+  /// if the handle is destroyed before accepting work or calling close().
+  [[nodiscard]] handle<Key, Value> prepare(unsigned worker = 0) {
+    return start<detail::Session>(worker);
+  }
+  /// Also request a nonthrowing finish(completion) notification on worker
+  /// zero after the sequence closes. The handle still exposes outcome().
   template <class F>
+    requires std::is_invocable_v<std::decay_t<F>&, completion>
   handle<Key, Value> prepare(F&& finish) {
     return prepare(0, std::forward<F>(finish));
   }
   /// Allocate a session on this producer. It calls finish(completion) once
   /// from progress after close and final delivery. The callable must be
   /// noexcept. A bad worker index throws std::out_of_range. On a synchronous
-  /// exception after preparation, close and drive the session as usual.
+  /// exception after admission, close and drive the session as usual.
+  /// Destroying an unused open handle discards the callback.
   template <class F>
   handle<Key, Value> prepare(unsigned index, F&& finish) {
     static_assert(std::is_nothrow_invocable_v<std::decay_t<F>&, completion>,
                   "completion must accept ikea::ht::completion and be noexcept");
-    auto& worker = team.at(index);
-    detail::Worker::Call guard(worker);
-    auto s = std::make_shared<detail::Listener<std::decay_t<F>>>(worker, std::forward<F>(finish));
-    team.store.sessions.fetch_add(1, std::memory_order_relaxed);
-    return handle<Key, Value>(std::move(s));
+    return start<detail::Listener<std::decay_t<F>>>(index, std::forward<F>(finish));
   }
   /// On a team, serve at most one incoming wave and one reply or grouped
   /// delivery. A local worker can run a queued tail and one scan fragment.

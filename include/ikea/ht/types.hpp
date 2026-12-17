@@ -5,8 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <string_view>
 
 namespace ikea::ht {
+/// Source release of these headers. Use one version across the entire program.
+inline constexpr std::string_view version = "0.2.0-rc.1";
+
 /// Table construction options. Defaults create one local mutable worker.
 struct config {
   /// Expected live entries. Storage is allocated on the first edit.
@@ -29,9 +33,10 @@ struct config {
   std::size_t transport_budget = std::size_t{256} << 20;
 };
 
-/// Final outcome passed once to the producer's nonthrowing completion
-/// function. Failures do not roll back committed work. A default value
-/// describes a successful empty sequence and cannot signal readiness.
+/// Final outcome available from handle::outcome() and passed once to
+/// the optional finish callback. Failures do not roll back committed
+/// work. Use handle::done() to test readiness. A default value
+/// describes a successful empty sequence.
 struct completion {
   /// Accepted requests across all bindings. A scan counts once.
   std::size_t submitted = 0;

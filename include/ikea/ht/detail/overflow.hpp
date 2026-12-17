@@ -8,7 +8,7 @@
 #include <memory>
 #include <new>
 #include <utility>
-#if defined(__SSE2__)
+#if defined(__SSE2__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
 
@@ -23,7 +23,7 @@ class Overflow {
   struct BackCtrl {
     uint8_t tags[15], continued;
     unsigned equal(uint8_t tag) const {
-#if defined(__SSE2__)
+#if defined(__SSE2__) || defined(_M_X64)
       auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(this));
       return unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_set1_epi8(char(tag))))) & 0x7fff;
 #else

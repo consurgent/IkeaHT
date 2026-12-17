@@ -19,7 +19,8 @@ thread_local unsigned here;
 template <class Work>
 void together(T& t, Work work) {
   std::barrier start(t.workers());
-  std::vector<std::jthread> pool;
+  std::vector<std::thread> pool;
+  pool.reserve(t.workers());
   for (unsigned i = 0; i < t.workers(); ++i)
     pool.emplace_back([&, i] {
       here = i;
@@ -35,6 +36,8 @@ void together(T& t, Work work) {
         t.progress(i);
       CHECK(done);
     });
+  for (auto& worker : pool)
+    worker.join();
 }
 
 void settle(T& t) {

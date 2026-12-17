@@ -6,6 +6,8 @@
 #include "../check.hpp"
 #include "index.hpp"
 
+static_assert(!ht::version.empty());
+
 int main() {
   // The final buffered row starts a half step in this translation
   // unit. Reassign with the two generations still active.

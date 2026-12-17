@@ -20,6 +20,7 @@ concept CanStore = requires {
   typename ht::table<unsigned, T>;
 };
 static_assert(CanStore<Tiny> && CanStore<std::array<unsigned char, 8>>);
+static_assert(CanStore<float> && CanStore<double>);
 static_assert(!CanStore<const unsigned> && !CanStore<unsigned[2]>);
 static_assert(!CanStore<std::array<unsigned char, 9>>);
 

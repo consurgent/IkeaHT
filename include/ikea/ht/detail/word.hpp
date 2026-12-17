@@ -23,11 +23,13 @@ constexpr Word ones(unsigned bits) {
   return bits == 64 ? ~Word{} : (Word{1} << bits) - 1;
 }
 
-// Represent fixed-width payloads by their bits. Equality of keys is bit equality.
+// The byte copy includes padding, so accept only types whose representation
+// is known. Scalar floats deliberately keep distinct encodings such as ±0.
 template <class T>
-concept Payload =
-    std::is_same_v<T, std::remove_cv_t<T>> && std::is_trivially_copyable_v<T> &&
-    std::is_copy_constructible_v<T> && std::is_move_constructible_v<T> && sizeof(T) <= sizeof(Word);
+concept Payload = std::is_same_v<T, std::remove_cv_t<T>> && std::is_trivially_copyable_v<T> &&
+                  std::is_copy_constructible_v<T> && std::is_move_constructible_v<T> &&
+                  sizeof(T) <= sizeof(Word) &&
+                  (std::has_unique_object_representations_v<T> || std::is_floating_point_v<T>);
 template <class T>
 concept ValueType = Payload<T> || std::is_same_v<T, void>;
 template <Payload T>

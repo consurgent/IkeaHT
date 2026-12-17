@@ -6,7 +6,9 @@
 #include <functional>
 #include <ikea/ht.hpp>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -68,6 +70,128 @@ void boundaries() {
   while (t.pending())
     t.progress();
   CHECK(visited == 3 && finishes == 2);
+}
+
+void outcome() {
+  T t;
+  auto h = t.prepare();
+  rejects([&] { (void)h.outcome(); });
+  unsigned visited = 0;
+  auto get = h.bind(ht::op::get, [&](auto r) {
+    CHECK(!r.found && r.index == visited++);
+    if (r.index == 1)
+      throw 42;
+  });
+  get(7);
+  const unsigned more[]{8, 7};
+  get(more);
+  h.close();
+  CHECK(!h.done());
+  rejects([&] { (void)h.outcome(); });
+  auto kept = std::move(h);
+  while (t.pending())
+    t.progress();
+  CHECK(!h.done() && kept.done() && visited == 3);
+  rejects([&] { (void)h.outcome(); });
+  auto end = kept.outcome();
+  CHECK(!end && end.delivered == 3 && end.submitted == 3 && end.processed == 3);
+  CHECK(!end.execution_error && end.callback_error && !kept.outcome());
+  try {
+    std::rethrow_exception(end.callback_error);
+  } catch (int value) {
+    CHECK(value == 42);
+  }
+}
+
+void setup() {
+  T t;
+  unsigned finishes = 0;
+  auto finish = [&](ht::completion c) noexcept {
+    CHECK(c && !c.submitted);
+    ++finishes;
+  };
+  std::weak_ptr<int> marker;
+  auto stale = [&] {
+    auto h = t.prepare(finish);
+    auto hold = std::make_shared<int>(0);
+    marker = hold;
+    auto read = h.bind(ht::op::get, [hold](auto) { std::terminate(); });
+    read(std::span<const unsigned>{});
+    CHECK(!h.done() && t.pending() == 1);
+    return read;
+  }();
+  CHECK(!t.pending() && !finishes && marker.expired());
+  rejects([&] { stale(1); });
+  auto empty = t.prepare(0, finish);
+  empty.close();
+  CHECK(!empty.done() && !finishes && t.pending() == 1);
+  CHECK(t.progress() && empty.done() && finishes == 1);
+  CHECK(empty.outcome() && !empty.outcome().submitted);
+  auto unused = t.prepare(finish);
+  unused = t.prepare(0);
+  CHECK(t.pending() == 1 && finishes == 1);
+}
+
+// A callable can release the last handle before registration finishes.
+// Neither its prior bindings nor the just-constructed one can run.
+void discard_during_setup() {
+  T t;
+  std::optional<H> h(t.prepare([](auto) noexcept { std::terminate(); }));
+  auto first = h->bind(ht::op::set);
+  struct Drop {
+    std::optional<H>& h;
+    explicit Drop(std::optional<H>& h) : h(h) {}
+    Drop(Drop&& other) noexcept : h(other.h) { h.reset(); }
+    void operator()(ht::result<unsigned, unsigned>) const { std::terminate(); }
+  };
+  auto last = h->bind(ht::op::get, Drop(h));
+  CHECK(!t.pending());
+  rejects([&] { first(7, 42); });
+  rejects([&] { last(7); });
+}
+
+// An earlier handle can release this one after admission but before
+// the first row is copied. The current call must still finish.
+void discard_during_admission() {
+  T t;
+  unsigned finished = 0;
+  auto first = t.prepare();
+  std::optional<H> next(t.prepare([&](ht::completion c) noexcept {
+    CHECK(c && c.processed == 1);
+    ++finished;
+  }));
+  auto put = next->bind(ht::op::set);
+  first.bind(ht::op::get, [&](auto) { next.reset(); })(1);
+  put(2, 5);
+  CHECK(!next && !finished);
+  first.close();
+  while (t.pending())
+    t.progress();
+  CHECK(first.outcome() && finished == 1 && t.size() == 1);
+  rejects([&] { put(3, 5); });
+}
+
+void exception_lifetime(bool detached) {
+  T t;
+  std::weak_ptr<int> marker;
+  auto held = [&] {
+    std::optional<H> h(t.prepare());
+    auto get = h->bind(ht::op::get, [&](auto) {
+      auto object = std::make_shared<int>(7);
+      marker = object;
+      throw object;
+    });
+    get(1);
+    h->close();
+    if (detached)
+      h.reset();
+    while (t.pending())
+      t.progress();
+    CHECK(marker.expired() == detached);
+    return get;
+  }();
+  CHECK(marker.expired());
+  rejects([&] { held(1); });
 }
 
 void callback_close() {
@@ -243,6 +367,81 @@ void binding_ownership() {
   rejects([&] { second(6); });
 }
 
+// A callable can own objects that drive other handles on destruction.
+// Admission and delivery must keep their guards through user lifetimes.
+void callable_lifetime() {
+  T t;
+  unsigned completed = 0, destroyed = 0;
+  auto finish = [&](ht::completion c) noexcept {
+    CHECK(c && c.submitted == 1 && c.delivered == 1);
+    ++completed;
+  };
+  auto first = t.prepare(finish);
+  auto second = t.prepare(finish);
+  struct Visitor {
+    T& table;
+    H& peer;
+    unsigned& count;
+    bool active = false;
+    Visitor(T& t, H& h, unsigned& n) : table(t), peer(h), count(n) {}
+    Visitor(Visitor&& other) : Visitor(other.table, other.peer, other.count) {
+      rejects([&] { table.progress(); });
+      active = true;
+    }
+    ~Visitor() {
+      if (active) {
+        rejects([&] { table.maintain(); });
+        peer.close();
+        ++count;
+      }
+    }
+    void operator()(ht::result<unsigned, unsigned> r) const { CHECK(r.key == 1); }
+  };
+  auto get = first.bind(ht::op::get, Visitor(t, second, destroyed));
+  get(1);
+  first.close();
+  auto read = second.bind(ht::op::get, [](auto row) { CHECK(row.key == 2); });
+  read(2);
+  while (t.pending())
+    t.progress();
+  CHECK(completed == 2 && destroyed == 1);
+  rejects([&] { read(3); });
+}
+
+void close_during_bind() {
+  for (bool fail : {false, true}) {
+    T t;
+    unsigned finished = 0;
+    auto h = t.prepare([&](ht::completion c) noexcept {
+      CHECK(c && c.submitted == 1 && !c.delivered);
+      ++finished;
+    });
+    h.bind(ht::op::set)(9, 17);
+    struct Closing {
+      H& h;
+      bool fail;
+      Closing(H& h, bool fail) : h(h), fail(fail) {}
+      Closing(Closing&& other) : Closing(other.h, other.fail) {
+        h.close();
+        if (fail)
+          throw std::runtime_error("binding failed");
+      }
+      void operator()(ht::result<unsigned, unsigned>) const { std::terminate(); }
+    };
+    bool caught = false;
+    try {
+      auto get = h.bind(ht::op::get, Closing(h, fail));
+      rejects([&] { get(9); });
+    } catch (const std::runtime_error&) {
+      caught = true;
+    }
+    CHECK(caught == fail && !finished);
+    while (t.pending())
+      t.progress();
+    CHECK(finished == 1 && t.size() == 1);
+  }
+}
+
 // Start just below the index limit without queuing a size_t worth of
 // requests. The first wave can use the fast append and the last cannot.
 void index_limit() {
@@ -272,6 +471,12 @@ void index_limit() {
 }
 
 int main() {
+  setup();
+  outcome();
+  discard_during_setup();
+  discard_during_admission();
+  exception_lifetime(false);
+  exception_lifetime(true);
   boundaries();
   callback_close();
   auto closed = closed_binding();
@@ -281,5 +486,7 @@ int main() {
     queued(width);
   reenter_binding();
   binding_ownership();
+  callable_lifetime();
+  close_during_bind();
   index_limit();
 }

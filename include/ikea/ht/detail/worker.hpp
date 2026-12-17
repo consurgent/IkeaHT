@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -119,7 +120,7 @@ class alignas(64) Worker {
     issue(*std::exchange(s.command, nullptr), n, closing);
   }
   void publish_closed() noexcept {
-    if (partial && partial->closed)
+    if (partial && partial->closed())
       run_pending(true);
     port->publish_closed();
     sealing = false;
@@ -170,7 +171,7 @@ class alignas(64) Worker {
       // Reopen only an admitted tail with index space for an entire
       // wave. Its final row must take the ordinary path to issue it.
       if (auto* s = w.partial;
-          s && !s->closed &&
+          s && !s->closed() &&
           s->status.submitted <= std::numeric_limits<size_t>::max() - w.column_limit)
         s->append_limit = w.column_limit - 1;
       w.entered = false;
@@ -179,10 +180,36 @@ class alignas(64) Worker {
   Worker(Store& s, unsigned input_limit, Stripes owned)
       : owner(s, owned), column_limit(input_limit) {}
 
-  void close(const std::shared_ptr<Session>& s) noexcept {
-    if (s->closed)
+  static void release(std::shared_ptr<Session>& token) noexcept {
+    using Phase = Session::Phase;
+    auto s = std::move(token);
+    if (!s)
       return;
-    s->closed = true;
+    if (s->phase == Phase::setup)
+      return s->producer.discard(*s);
+    if (!s->closed())
+      s->producer.close(s);
+    // A surviving binding only needs to diagnose use after close.
+    // Don't retain exception objects for the lifetime of those aliases.
+    if (s->phase == Phase::done)
+      s->status = {};
+    else
+      s->phase = Phase::detached;
+  }
+
+  void discard(Session& s) noexcept {
+    // A destructor can release another handle on this same producer.
+    // Keep the worker guarded through destruction of all user objects.
+    std::optional<Call> guard;
+    if (!entered)
+      guard.emplace(*this);
+    s.phase = Session::Phase::detached;
+    s.retire(false);
+    owner.store.sessions.fetch_sub(1, std::memory_order_release);
+  }
+
+  void close(const std::shared_ptr<Session>& s) noexcept {
+    s->phase = Session::Phase::closed;
     s->append_limit = 0;
     if (port) {
       if (entered)
@@ -219,7 +246,7 @@ class alignas(64) Worker {
         enqueue(s);
         return work;
       }
-      s->complete();
+      s->retire(true);
       owner.store.sessions.fetch_sub(1, std::memory_order_release);
       return true;
     }
@@ -231,6 +258,7 @@ class alignas(64) Worker {
     auto& s = op.session;
     if (s.next_index() == std::numeric_limits<size_t>::max())
       throw std::length_error("submission index overflow");
+    s.phase = Session::Phase::running;
     run_pending();
     auto index = s.status.submitted++;
     if (port) {
@@ -251,7 +279,7 @@ class alignas(64) Worker {
     return submit(op, Words(&key, 1), op.takes_values ? Words(&value, 1) : Words{});
   }
   template <bool assigned>
-  static size_t append(Session& s, Command* const& op, Word key, Word operand) {
+  static size_t append(Session& s, Command* const& op, Word key, Word operand = 0) {
     unsigned i = s.queued;
     if (i < s.append_limit && s.command == op) [[likely]] {
       s.producer.input.codes[i] = key;
@@ -272,6 +300,9 @@ class alignas(64) Worker {
       throw std::length_error("submission index overflow");
     if (keys.empty())
       return index;
+    // Serving an earlier request can destroy the admitting handle before
+    // we have copied the first key. Its operation must survive this call.
+    s.phase = Session::Phase::running;
     if (partial && partial->command != &cmd)
       run_pending();
     // A following submission by the scanning handle has to observe

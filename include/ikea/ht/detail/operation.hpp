@@ -5,7 +5,6 @@
 #include <exception>
 #include <functional>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -38,6 +37,9 @@ struct Registration {
       throw std::logic_error("cannot bind an edit on a frozen table");
   }
   Command* attach(std::unique_ptr<Command> op) noexcept {
+    // A callable constructor can discard the handle during setup.
+    if (session->phase == Session::Phase::done)
+      return nullptr;
     auto* command = op.get();
     op->next = std::move(session->commands);
     session->commands = std::move(op);
@@ -71,6 +73,8 @@ class Operation final : public Command {
   Answer update(K key, Answer before, Args... args) const noexcept {
     static_assert(std::is_nothrow_invocable_v<const Edit&, K, bool, V&, Args...>,
                   "a modifier must be const-invocable and noexcept");
+    static_assert(!std::is_invocable_v<const Edit&, K, bool, V, Args...>,
+                  "modify and combine require a writable value reference (V& or auto&)");
     auto value = object<V>(before.value);
     using R = std::invoke_result_t<const Edit&, K, bool, V&, Args...>;
     if constexpr (std::is_void_v<R>)
@@ -143,64 +147,6 @@ class Operation final : public Command {
         }
       }
     }
-  }
-};
-
-/// Copyable reference to a bound operation. All copies use the same
-/// callable and sequence of indices. Closing the handle invalidates
-/// submissions through every copy, including empty spans.
-template <class K, class Value, class Action>
-class Binding {
-  using V = std::conditional_t<std::is_void_v<Value>, byte, Value>;
-  static constexpr bool assigned = has_operand<Value, Action>;
-  static constexpr bool traversal = std::is_same_v<Action, op::scan_t>;
-  std::shared_ptr<Session> token;
-  Command* op;
-  size_t issue(std::span<const K> keys, std::span<const V> values) const {
-    token->check();
-    if constexpr (assigned)
-      if (keys.size() != values.size())
-        throw std::invalid_argument("key and value counts differ");
-    return token->producer.submit(*op, keys, values);
-  }
-
- public:
-  Binding(std::shared_ptr<Session> s, Command* op) : token(std::move(s)), op(op) {}
-  // An alias has no empty state. Moving it also leaves the source usable.
-  Binding(const Binding&) noexcept = default;
-  Binding& operator=(const Binding&) noexcept = default;
-  /// Submit a traversal. All rows use the returned index.
-  size_t operator()() const
-    requires(traversal)
-  {
-    token->check();
-    return token->producer.traverse(*op);
-  }
-  /// Queue one key and return its index within the handle.
-  size_t operator()(const K& key) const
-    requires(!assigned && !traversal)
-  {
-    return Worker::append<false>(*token, op, bits(key), 0);
-  }
-  /// Submit consecutive keys and return the first index. Borrow the
-  /// keys only during this call. An empty span returns the next index.
-  size_t operator()(std::span<const K> keys) const
-    requires(!assigned && !traversal)
-  {
-    return issue(keys, {});
-  }
-  /// Queue one key and operand and return the request index.
-  size_t operator()(const K& key, const V& value) const
-    requires(assigned)
-  {
-    return Worker::append<true>(*token, op, bits(key), bits(value));
-  }
-  /// Submit paired columns and return the first index. The inputs are
-  /// borrowed during the call. Unequal lengths throw invalid_argument.
-  size_t operator()(std::span<const K> keys, std::span<const V> values) const
-    requires(assigned)
-  {
-    return issue(keys, values);
   }
 };
 }  // namespace ikea::ht::detail

@@ -50,6 +50,10 @@ struct Command {
 };
 
 struct Session {
+  // The first nonempty call commits the producer to service. A handle
+  // discarded during setup owns no work. Detached work still owes every
+  // delivery, but no handle will collect an outcome after notification.
+  enum class Phase : uint8_t { setup, running, closed, detached, done };
   Worker& producer;
   // Only one session on the producer may have a queued suffix. Its
   // keys occupy [0, queued) of the producer's input column. A nonzero
@@ -63,17 +67,30 @@ struct Session {
   size_t outstanding = 0;
   unsigned scanning = 0;
   bool interrupted = false;
-  bool closed = false;
+  Phase phase = Phase::setup;
+  bool closed() const noexcept { return phase >= Phase::closed; }
   explicit Session(Worker& worker) : producer(worker) {}
-  virtual void complete() noexcept = 0;
   virtual ~Session() = default;
+  void retire(bool report) noexcept {
+    while (commands) {
+      auto old = std::move(commands);
+      commands = std::move(old->next);
+    }
+    notify(report);
+    if (phase == Phase::detached)
+      status = {};
+    phase = Phase::done;
+  }
   [[noreturn, gnu::noinline]] static void reject() {
     throw std::logic_error("submission on a closed handle");
   }
   void check() const {
-    if (closed) [[unlikely]]
+    if (closed()) [[unlikely]]
       reject();
   }
+
+ private:
+  virtual void notify(bool) noexcept {}
 };
 
 // Ordinary replies count original requests after any reconstruction.
@@ -93,12 +110,9 @@ struct Listener final : Session {
   std::optional<Finish> fn;
   template <class F>
   Listener(Worker& w, F&& f) : Session(w), fn(std::in_place, std::forward<F>(f)) {}
-  void complete() noexcept override {
-    while (commands) {
-      auto old = std::move(commands);
-      commands = std::move(old->next);
-    }
-    std::invoke(*fn, std::move(status));
+  void notify(bool report) noexcept override {
+    if (report)
+      std::invoke(*fn, completion(status));
     fn.reset();
   }
 };

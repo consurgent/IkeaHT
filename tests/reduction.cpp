@@ -1,6 +1,7 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
+#include <atomic>
 #include <ikea/ht.hpp>
 #include <numeric>
 #include <thread>
@@ -35,7 +36,8 @@ void grouping() {
 template <class Submit>
 void drive(T& t, Submit submit) {
   std::atomic<bool> stop = false;
-  std::vector<std::jthread> others;
+  std::vector<std::thread> others;
+  others.reserve(t.workers() - 1);
   for (unsigned i = 1; i < t.workers(); ++i)
     others.emplace_back([&, i] {
       while (!stop.load(std::memory_order_acquire))
@@ -49,6 +51,8 @@ void drive(T& t, Submit submit) {
     CHECK(delivered - before <= ht::detail::wave_limit);
   }
   stop.store(true, std::memory_order_release);
+  for (auto& peer : others)
+    peer.join();
 }
 
 void ordering(unsigned workers, unsigned rows, bool tight) {

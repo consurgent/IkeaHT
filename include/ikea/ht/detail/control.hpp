@@ -6,7 +6,8 @@
 
 #include "layout.hpp"
 #include "word.hpp"
-#if defined(__SSE2__)
+// MSVC x64 provides SSE2 without defining __SSE2__.
+#if defined(__SSE2__) || defined(_M_X64) || defined(__AVX2__) || defined(__AVX512BW__)
 #include <immintrin.h>
 #elif defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -33,7 +34,7 @@ struct alignas(64) Ctrl {
     };
     auto halves = _mm256_packs_epi16(part(0), part(16));
     return unsigned(_mm256_movemask_epi8(_mm256_permute4x64_epi64(halves, 0xd8)));
-#elif defined(__SSE2__)
+#elif defined(__SSE2__) || defined(_M_X64)
     auto part = [&](unsigned i) {
       auto x = _mm_load_si128(reinterpret_cast<const __m128i*>(lanes + i));
       return _mm_cmpeq_epi16(_mm_and_si128(x, _mm_set1_epi16(mask)), _mm_set1_epi16(value));

@@ -283,7 +283,7 @@ class Port {
     return !full;
   }
   void publish_closed() noexcept {
-    if (current && current->session.closed)
+    if (current && current->session.closed())
       seal();
   }
   bool service(Owner& owner) noexcept {

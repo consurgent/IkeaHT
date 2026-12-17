@@ -14,7 +14,12 @@ using namespace ikea::ht::detail;
 // Local to this executable. Arm only across a controlled storage call.
 static bool fail_array = false;
 static bool fail_generation = false;
+static bool fail_next = false;
 void* operator new(size_t n) {
+  if (fail_next) {
+    fail_next = false;
+    throw std::bad_alloc();
+  }
   if (fail_generation && n == sizeof(Generation)) {
     fail_generation = false;
     throw std::bad_alloc();
@@ -53,6 +58,37 @@ void operator delete[](void* p, size_t) noexcept {
 }
 void operator delete[](void* p, const std::nothrow_t&) noexcept {
   ::operator delete[](p);
+}
+
+void registration_failure() {
+  ht::table<unsigned> t;
+  for (int step = 0; step < 4; ++step) {
+    unsigned finished = 0;
+    unsigned seen = 0;
+    bool caught = false;
+    try {
+      fail_next = step == 0;
+      auto h = t.prepare([&](ht::completion end) noexcept {
+        CHECK(end && end.processed == 1 && end.delivered == 1);
+        ++finished;
+      });
+      fail_next = step == 1;
+      auto get = h.bind(ht::op::get, [&](auto r) {
+        CHECK(!r.found && r.index == 0);
+        ++seen;
+      });
+      if (step == 3)
+        get(7);
+      fail_next = true;
+      (void)h.bind(ht::op::set);
+    } catch (const std::bad_alloc&) {
+      caught = true;
+    }
+    CHECK(caught && !fail_next && !finished && t.pending() == (step == 3));
+    while (t.pending())
+      t.progress();
+    CHECK(seen == finished && finished == (step == 3));
+  }
 }
 
 void interrupted_bucket() {
@@ -236,7 +272,8 @@ void failed_packet(bool report, unsigned width, bool local = false) {
   seed.close();
   drain();
   ht::completion end;
-  auto edit = t.prepare([&](ht::completion c) noexcept { end = std::move(c); });
+  auto edit =
+      report ? t.prepare([&](ht::completion c) noexcept { end = std::move(c); }) : t.prepare();
   unsigned calls = 0;
   auto change = [&](unsigned, bool found, unsigned& value) noexcept {
     CHECK(found);
@@ -253,6 +290,11 @@ void failed_packet(bool report, unsigned width, bool local = false) {
   edit.close();
   CHECK(fail_array != local);
   drain();
+  CHECK(edit.done() && !edit.outcome());
+  if (report)
+    CHECK(edit.outcome().execution_error == end.execution_error);
+  else
+    end = edit.outcome();
   CHECK(!fail_array && end.execution_error && !end.callback_error && calls == 2);
   CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == (report ? 2u : 1u));
 }
@@ -281,6 +323,7 @@ void optional_reconstruction() {
 }
 
 int main() {
+  registration_failure();
   interrupted_bucket();
   automatic_failure();
   partial_handoff();

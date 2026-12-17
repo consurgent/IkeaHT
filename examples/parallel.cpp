@@ -43,10 +43,9 @@ int main() {
       counts.progress(i);
   };
 
-  {
-    std::jthread peer(run, 1);
-    run(0);
-  }
+  std::thread peer(run, 1);
+  run(0);
+  peer.join();
   for (unsigned i = 0; i < workers; ++i)
     if (failure[i] || !status[i])
       return 1;
