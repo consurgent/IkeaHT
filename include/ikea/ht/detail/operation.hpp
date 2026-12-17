@@ -54,8 +54,13 @@ inline constexpr bool has_operand = !std::is_void_v<V> && (std::is_same_v<Action
 
 template <class K, class V, class Action, class Edit, class Result>
 class Operation final : public Command {
+#if defined(_MSC_VER)
+  Edit edit;
+  Result visitor;
+#else
   [[no_unique_address]] Edit edit;
   [[no_unique_address]] Result visitor;
+#endif
   static constexpr Reply response() {
     if constexpr (std::is_same_v<Action, op::scan_t>)
       return Reply::scan;

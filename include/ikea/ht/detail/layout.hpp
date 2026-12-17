@@ -82,7 +82,7 @@ struct Layout {
   constexpr size_t groups() const { return size_t(regions) * buckets; }
   constexpr bool half() const { return buckets == expanded; }
   constexpr Layout next() const {
-    Layout result(regions << half(), !half());
+    Layout result(regions << unsigned(half()), !half());
     // Let up to three address bits overlap the fingerprint so most
     // steps preserve all packed records. At least eleven bits still
     // distinguish entries within a bucket.

@@ -6,6 +6,10 @@
 #include <bit>
 #include <type_traits>
 
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <immintrin.h>
+#endif
+
 #include "control.hpp"
 #include "generation.hpp"
 #include "layout.hpp"
@@ -22,6 +26,8 @@ inline void prefetch_read(const void* p) {
   __builtin_prefetch(p, 0, 2);
 #elif defined(__GNUC__) || defined(__clang__)
   __builtin_prefetch(p);
+#elif defined(_MSC_VER) && defined(_M_X64)
+  _mm_prefetch(static_cast<const char*>(p), _MM_HINT_T0);
 #else
   (void)p;
 #endif
@@ -30,7 +36,7 @@ inline void prefetch_write(const void* p) {
 #if defined(__GNUC__) || defined(__clang__)
   __builtin_prefetch(p, 1);
 #else
-  (void)p;
+  prefetch_read(p);
 #endif
 }
 
@@ -58,7 +64,10 @@ struct Probes {
 #endif
     }
   }
-  void issue(const Generation& g, Wave w) {
+  // Share one placement loop across callers. In large edit kernels
+  // inlining this loop can turn probe() into a call per key, returning
+  // a three-word aggregate on the stack.
+  [[gnu::noinline]] void issue(const Generation& g, Wave w) {
     for (unsigned i = 0; i < w.size; ++i)
       place(i, g.probe(w.codes[i]));
     issue_ctrl(w.size);
@@ -110,16 +119,26 @@ class Reader {
         selected += (m | spill) != 0;
       if ((m & (m - 1)) | spill) [[unlikely]]
         correction[deferred++] = uint8_t(i);
-      // Bit 63 cannot occur in a true suffix.
+      // Bit 63 cannot occur in a true suffix. A miss reads the blank
+      // slot and must fail verification even for an empty suffix.
+#if !defined(__clang__) && (defined(__GNUC__) || defined(_M_X64))
+      // GCC and x64 MSVC can branch on each mask. Use the high bit of the lane
+      // number as the miss flag and the low bits as a safe offset.
+      // countr_zero(0u) is 32, so a miss selects blank at offset zero.
+      const unsigned lane = std::countr_zero(m);
+      probes.address[i] = (m ? p.slots : blank) + (lane % Layout::lanes) * fmt.stride;
+      probes.quotient[i] = p.suffix() | (Word(lane / Layout::lanes) << 63);
+#else
       probes.address[i] = m ? p.slot(std::countr_zero(m), fmt) : blank;
       probes.quotient[i] = p.suffix() | (Word(!m) << 63);
+#endif
       Probes::issue_slot(fmt, probes.address[i]);
     };
     auto resolve = [&](unsigned i) {
       auto* slot = probes.address[i];
       bool ok = fmt.suffix(slot) == probes.quotient[i];
       auto v = fmt.read(slot);
-      w.answer(i, {ok ? v : 0, ok});
+      w.answer(i, {v & (Word{0} - Word(ok)), ok});
     };
     if (dense) {
       for (unsigned i = 0; i < w.size; ++i)
@@ -301,7 +320,9 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
     Answer before;
     if (moving && roles[i] == Location::crossing) [[unlikely]]
       before = edit_exact(work, here, &changes[1], w, i, edit);
-    else if (unsigned(ctrl.matches(lane, q)) & (fmt.suffix(slot) == suffix)) {
+    // Test ctrl first. Reading a vacant slot on a fresh page can fault
+    // in the shared zero page just before the first write faults again.
+    else if (ctrl.matches(lane, q) && fmt.suffix(slot) == suffix) {
       replace(i, fmt);
       continue;
     } else if (!(ctrl.matches(q) | unsigned(ctrl.maybe(q)))) {
