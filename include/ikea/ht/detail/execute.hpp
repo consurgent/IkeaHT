@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <type_traits>
 
 #include "control.hpp"
 #include "generation.hpp"
@@ -199,7 +200,7 @@ class Writer {
     if (after.found)
       g.write(p, code, pos, after.value, work);
     else
-      g.erase(p, code, pos);
+      here.erase(p, code, pos);
     here.net += int(after.found) - int(pos.found());
     if (residual && prior.found()) {
       residual->generation.erase(old, code, prior);
@@ -325,6 +326,11 @@ class Writer {
       if constexpr (report)
         w.answer(i, before);
     }
+    // A moving range can still have released pages or a second
+    // authority. Never relocate keys while predictions remain live.
+    if constexpr (!moving && !std::is_same_v<Edit, AssignmentEdit>)
+      if (changes[0].revisit != ~0u)
+        active.refresh(changes[0].revisit);
   }
 };
 }  // namespace ikea::ht::detail

@@ -59,7 +59,23 @@ void population() {
   for (unsigned i = 0; i < 300; ++i)
     drop(i + 300);
   drop(~Word(20000));
-  CHECK(!values.outliers() && !values.crowded(256));
+  CHECK(!values.outliers() && !values.proposed_width(256));
+  // The first trigger can come from just one seven-byte value among
+  // many eight-byte values. A second migration would follow at once.
+  Census wide, gap;
+  for (unsigned i = 0; i < 100; ++i) {
+    wide.change(f, 0, ~Word(i));
+    gap.change(f, 0, ~Word(i));
+  }
+  CHECK(wide.choose(f, 2400).bytes == 1);
+  wide.change(f, 0, Word{1} << 48);
+  gap.change(f, 0, 256);
+  CHECK(!wide.proposed_width(2400) && !gap.proposed_width(2400));
+  wide.change(f, 0, ~Word(100));
+  for (unsigned i = 1; i < 100; ++i)
+    gap.change(f, 0, 256 + i);
+  CHECK(wide.choose(f, 2400).bytes == 8);
+  CHECK(gap.choose(f, 2400).bytes == 2);
   Census offset;
   for (unsigned i = 0; i < 1024; ++i)
     offset.change(f, 0, (Word{7} << 56) + i % 128);

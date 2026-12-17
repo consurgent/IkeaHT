@@ -64,20 +64,33 @@ class Census {
     if (!to)
       count.fetch_sub(1, relaxed);
   }
-  bool crowded(size_t n) const noexcept { return outliers() > std::max<size_t>(64, n / 24); }
-  Field choose(Field f, size_t n, unsigned minimum = 0) const {
-    size_t live = outliers(), allowance = std::max<size_t>(64, n / 24);
-    if (live <= allowance)
-      return f;
-    size_t left = live;
-    while (left > allowance && f.bytes < 8) {
-      f = wider(f);
-      left -= std::min(left, bins[f.bytes - 1].load(relaxed));
+  // Zero means keep the current interval. Find the smallest width
+  // that puts the remaining exceptions within budget. If that would
+  // absorb less than one budget of live records, wait. A few rows at
+  // the threshold justify neither a migration nor another whole byte.
+  unsigned proposed_width(size_t n) const noexcept {
+    auto budget = std::max<size_t>(64, n / 24);
+    auto live = outliers();
+    if (live <= budget)
+      return 0;
+    size_t covered = 0;
+    for (unsigned i = 0; i < bins.size(); ++i) {
+      covered += bins[i].load(relaxed);
+      if (covered >= live - budget)
+        return covered >= budget ? i + 1 : 0;
     }
+    return 0;  // A concurrent edit changed the counts. Try again on the next turn.
+  }
+  Field choose(Field f, size_t n, unsigned minimum = 0) const {
+    auto bytes = proposed_width(n);
+    if (!bytes)
+      return f;
+    while (f.bytes < bytes)
+      f = wider(f);
     // A very small first sample can land in a completely different
     // interval. Change the base only if nearly all entries disagree.
     // Racing observations may affect the next packing, never equality.
-    if (n && live >= n - n / 100) {
+    if (n && outliers() >= n - n / 100) {
       Range r{low.load(relaxed), high.load(relaxed)};
       if (r.lo <= r.hi) {
         auto alternative = Field::pack(r, minimum);

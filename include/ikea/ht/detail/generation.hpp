@@ -42,6 +42,7 @@ struct Region {
   Overflow back;
   unsigned prefix = 0;
   bool open = false;
+  uint16_t deletions = 0;
   size_t spill = 0;
   size_t returned_slots = 0, returned_ctrl = 0;
 };
@@ -72,6 +73,22 @@ class Generation {
   struct Change {
     Generation& generation;
     size_t net = 0;
+    unsigned revisit = ~0u;
+
+    // Each erased back record can leave one summary bit behind.
+    // Nominate at most one range per wave, even on a burst of deletes.
+    void erase(Probe p, Word code, Position pos) {
+      generation.erase(p, code, pos);
+      if (pos.back) {
+        auto i = generation.layout.region(code);
+        auto& n = generation.range(i).deletions;
+        if (++n == 256) {
+          n = 0;
+          revisit = i;
+        }
+      }
+    }
+
     ~Change() {
       if (net)
         generation.population.fetch_add(net, std::memory_order_relaxed);
@@ -85,6 +102,16 @@ class Generation {
   std::unique_ptr<Region[]> ranges;
   byte* address(unsigned i, unsigned b) const {
     return slots.data() + size_t(b) * Layout::lanes * packing.stride + i * guard;
+  }
+
+  bool insert_front(Probe p, Word value) const noexcept {
+    auto free = p.ctrl->vacant();
+    if (!free || !packing.key.fits(p.suffix()) || !packing.value.fits(value))
+      return false;
+    auto lane = std::countr_zero(free);
+    packing.write(p.slot(lane, packing), p.suffix(), value);
+    p.ctrl->publish(lane, p.q);
+    return true;
   }
 
   unsigned split(unsigned region, unsigned bucket, Generation& dst) noexcept {
@@ -217,6 +244,29 @@ class Generation {
       p.ctrl->erase(pos.lane);
   }
 
+  // Only the owner can observe this range. Between settled waves we
+  // can clear the summaries, backfill vacancies and mark the remaining
+  // records in both banks. No allocation, callback or yield in between.
+  // Oversized yards wait for ordinary migration to rebuild their bits.
+  [[gnu::noinline]] void refresh(unsigned i) noexcept {
+    auto& yard = ranges[i].back;
+    if (yard.group_count() > 256)
+      return;
+    auto* first = ctrl.data() + size_t(i) * layout.buckets;
+    for (unsigned j = 0; j < layout.buckets; ++j)
+      for (auto& lane : first[j].lanes)
+        lane &= ~Ctrl::summary;
+    for (size_t j = 0; j < yard.group_count(); ++j)
+      for (auto m = yard.occupied(j); m; m &= m - 1) {
+        auto e = yard.entry(j, std::countr_zero(m));
+        auto p = probe(e->code);
+        if (insert_front(p, e->value))
+          yard.erase(e);
+        else
+          p.ctrl->mark(p.q);
+      }
+  }
+
   // Commit only after the last operation that can fail. The previous
   // location stays authoritative through any back-yard allocation.
   void write(Probe p, Word code, Position pos, Word value, Overflow::Work& work) {
@@ -230,18 +280,13 @@ class Generation {
       pos.back->value = value;
       return;
     }
-    if (packing.key.fits(p.suffix()) && packing.value.fits(value)) {
-      if (pos.found()) {
+    if (pos.found()) {
+      if (packing.value.fits(value)) {
         packing.update(p.slot(pos.lane, packing), value);
         return;
       }
-      if (auto free = p.ctrl->vacant()) {
-        auto i = std::countr_zero(free);
-        packing.write(p.slot(i, packing), p.suffix(), value);
-        p.ctrl->publish(i, p.q);
-        return;
-      }
-    }
+    } else if (insert_front(p, value))
+      return;
     overflow(code).insert({code, value}, salt, work, layout.region(code));
     keys.change(packing.key, packing.key.base, p.suffix());
     values.change(packing.value, packing.value.base, value);

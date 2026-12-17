@@ -146,6 +146,52 @@ void collision() {
   }
 }
 
+// Leave two overflow banks active during the repair. All the ordinary
+// records collide. A value outlier must stay marked even when a front
+// vacancy opens up. Its bit shares the ctrl line with the stale mark.
+void backfill() {
+  for (bool half : {false, true}) {
+    Layout layout(2, half);
+    auto field = Field::pack({0, 65535});
+    Generation g(layout, {field, field}, 17);
+    Writer writer;
+    auto code = [&](Word i, Word fp = 0) {
+      return layout.mask | ((fp | (i << Layout::fp_bits)) << layout.shift);
+    };
+    auto put = [&](Word k, Word v) { g.write(g.probe(k), k, {}, v, writer.work); };
+    for (unsigned i = 0; i < 449; ++i)
+      put(code(i), i);
+    auto outlier = code(0, 24);
+    put(outlier, 65536);
+    auto stale = g.probe(code(0, 48));
+    CHECK(stale.ctrl == g.probe(outlier).ctrl);
+    stale.ctrl->mark(stale.q);
+    for (unsigned i = 0; i < 8; ++i)
+      g.erase(g.probe(code(i)), code(i), {i});
+    g.population = 442;
+    CHECK(g.at(1).queued() && g.at(1).size() == 418);
+    Scratch rows;
+    for (unsigned i = 0; i < 256; ++i)
+      rows.codes[i] = code(i + 32);
+    unsigned done = 0;
+    writer.write<true, false>(g, nullptr, rows.view(256), done, Erasure{});
+    CHECK(done == 256 && g.population == 186);
+    for (unsigned i = 0; i < done; ++i)
+      CHECK(rows.found[i] && rows.values[i] == i + 32);
+    CHECK(!stale.maybe() && !stale.ctrl->vacant());
+    CHECK(g.at(1).size() == 154 && g.values.outliers() == 1);
+    CHECK(g.lookup(outlier).value == 65536);
+    while (writer.work.step(g.salt)) {}
+    for (unsigned i = 0; i < 449; ++i) {
+      auto x = g.lookup(code(i));
+      CHECK(x.found == ((8 <= i && i < 32) || i >= 288));
+      if (x.found)
+        CHECK(x.value == i);
+    }
+    CHECK(g.lookup(outlier).value == 65536);
+  }
+}
+
 // All addresses in an edit wave can be chosen before any edits take
 // effect. Force a contested vacancy, a false fingerprint, a deletion
 // and a move to overflow before the next use of the same key.
@@ -196,6 +242,7 @@ int main() {
   packing();
   lane_masks();
   collision();
+  backfill();
   ordered_edits();
   std::cout << "geometry passed: inverse, global buckets, packed boundaries and exact collisions\n";
 }

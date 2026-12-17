@@ -121,7 +121,53 @@ void rare() {
   std::fill(v.begin() + 1, v.begin() + 5000, 500);
   compare(t, v);
 }
+
+// The same small set of rows can exceed both intervals. A migration
+// to absorb only the last few exceptions would charge every front slot.
+void stopped_replacements(unsigned bit) {
+  constexpr unsigned budget = 1024, n = 24 * budget, tail = 960;
+  T t({.initial_capacity = n, .seed = 227});
+  std::vector<Word> keys(n), values(n, 5);
+  std::iota(keys.begin(), keys.end(), 0);
+  auto finish = [](ht::completion c) noexcept { CHECK(c); };
+  auto put = t.prepare(finish);
+  put.bind(ht::op::set)(keys, values);
+  put.close();
+  drain(t);
+  auto replace = [&](unsigned first, unsigned end) {
+    auto h = t.prepare(finish);
+    auto erase = h.bind(ht::op::erase);
+    auto set = h.bind(ht::op::set);
+    for (unsigned i = first; i < end; ++i) {
+      erase(keys[i]);
+      values[i] = (Word{1} << (i < tail ? 28 : bit)) + i;
+      keys[i] |= values[i] << 24;
+      set(keys[i], values[i]);
+    }
+    h.close();
+    drain(t);
+    while (t.maintain()) {}
+    CHECK(t.settled() && t.size() == n);
+    return t.stats();
+  };
+  auto stopped = replace(0, budget + 1);
+  CHECK(stopped.key_bytes == 0 && stopped.value_bytes == 1);
+  CHECK(stopped.key_outliers == budget + 1 && stopped.value_outliers == budget + 1);
+  // The continued stream now repays three bytes in each field. Keep
+  // the four-byte tail in overflow even near the top of that interval.
+  auto steady = replace(budget + 1, tail + budget);
+  CHECK(steady.key_bytes == 3 && steady.value_bytes == 3);
+  CHECK(steady.key_outliers == tail && steady.value_outliers == tail);
+  auto read = t.prepare([](ht::completion c) noexcept { CHECK(c && c.delivered == n); });
+  read.bind(ht::op::get, [&](auto r) {
+    CHECK(r.found && r.key == keys[r.index] && r.value == values[r.index]);
+  })(keys);
+  read.close();
+  drain(t);
+}
 int main() {
   growing();
   rare();
+  stopped_replacements(17);
+  stopped_replacements(23);
 }

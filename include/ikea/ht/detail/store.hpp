@@ -104,7 +104,8 @@ class Store {
 
   static bool pressure(const Generation& g) noexcept {
     auto n = g.population.load(std::memory_order_relaxed);
-    return n > Word(g.layout.groups()) * Layout::target || g.keys.crowded(n) || g.values.crowded(n);
+    return n > Word(g.layout.groups()) * Layout::target || g.keys.proposed_width(n) ||
+           g.values.proposed_width(n);
   }
 
   bool review(Generation& g) {
