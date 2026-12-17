@@ -44,16 +44,27 @@ struct alignas(64) Ctrl {
     };
     return half(0) | (half(16) << 16);
 #elif defined(__ARM_NEON)
-    // Give each match one bit of weight within its group of eight.
-    // The pairwise sums pack four independent bytes without carries.
-    auto part = [&](unsigned i) {
+    // Both bytes of a comparison carry the same answer. Take one per
+    // lane, then give each of eight neighbors a distinct bit. Three
+    // pairwise sums assemble four consecutive bytes without carries.
+    auto compare = [&](unsigned i) {
       auto x = vandq_u16(vld1q_u16(lanes + i), vdupq_n_u16(mask));
-      auto matches = vmovn_u16(vceqq_u16(x, vdupq_n_u16(value)));
-      return vand_u8(matches, vcreate_u8(0x8040201008040201ull));
+      return vreinterpretq_u8_u16(vceqq_u16(x, vdupq_n_u16(value)));
     };
-    auto lo = vpadd_u8(part(0), part(8)), hi = vpadd_u8(part(16), part(24));
-    auto pairs = vpadd_u8(lo, hi);
-    return vget_lane_u32(vreinterpret_u32_u8(vpadd_u8(pairs, pairs)), 0);
+    auto half = [&](unsigned i) {
+      auto bits = vcreate_u8(0x8040201008040201ull);
+      auto bytes = vuzpq_u8(compare(i), compare(i + 8)).val[0];
+      return vandq_u8(bytes, vcombine_u8(bits, bits));
+    };
+#if defined(__aarch64__)
+    auto pairs = vpaddq_u8(half(0), half(16));
+    auto fours = vpaddq_u8(pairs, pairs);
+    return vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(fours, fours)), 0);
+#else
+    auto pairs = [](uint8x16_t x) { return vpadd_u8(vget_low_u8(x), vget_high_u8(x)); };
+    auto fours = vpadd_u8(pairs(half(0)), pairs(half(16)));
+    return vget_lane_u32(vreinterpret_u32_u8(vpadd_u8(fours, fours)), 0);
+#endif
 #elif defined(__wasm_simd128__)
     auto part = [&](unsigned i) {
       auto x = wasm_v128_and(wasm_v128_load(lanes + i), wasm_i16x8_splat(mask));

@@ -14,8 +14,12 @@
 #include "word.hpp"
 
 namespace ikea::ht::detail {
-inline void prefetch(const void* p) {
-#if defined(__GNUC__) || defined(__clang__)
+// Zen 4 benefits from an L2 hint for both ctrl and read
+// slots. Only a compiler target identifying that core opts in.
+inline void prefetch_read(const void* p) {
+#if defined(__tune_znver4__)
+  __builtin_prefetch(p, 0, 2);
+#elif defined(__GNUC__) || defined(__clang__)
   __builtin_prefetch(p);
 #else
   (void)p;
@@ -42,15 +46,25 @@ struct Probes {
     quotient[i] = p.q;
   }
   Probe bucket(unsigned i) const { return {ctrl[i], address[i], quotient[i]}; }
+  void issue_ctrl(unsigned n) const {
+    // Both readers and writers issue ctrl for a whole wave before inspection.
+    // On server Arm only this stage benefits consistently from L2.
+    for (unsigned i = 0; i < n; ++i) {
+#if defined(__aarch64__) && !defined(__APPLE__) && (defined(__GNUC__) || defined(__clang__))
+      __builtin_prefetch(ctrl[i], 0, 2);
+#else
+      prefetch_read(ctrl[i]);
+#endif
+    }
+  }
   void issue(const Generation& g, Wave w) {
     for (unsigned i = 0; i < w.size; ++i)
       place(i, g.probe(w.codes[i]));
-    for (unsigned i = 0; i < w.size; ++i)
-      prefetch(ctrl[i]);
+    issue_ctrl(w.size);
   }
   static void issue_slot(const Packing& fmt, const byte* slot) {
-    prefetch(slot);
-    prefetch(slot + fmt.key.bytes + 7);
+    prefetch_read(slot);
+    prefetch_read(slot + fmt.key.bytes + 7);
   }
 };
 
@@ -207,8 +221,7 @@ class Writer {
         roles[i] = source->location(w.codes[i]);
         probes.place(i, changes[from(i)].generation.probe(w.codes[i]));
       }
-      for (unsigned i = 0; i < w.size; ++i)
-        prefetch(probes.ctrl[i]);
+      probes.issue_ctrl(w.size);
     } else
       probes.issue(active, w);
     const auto fmt = active.packing;
