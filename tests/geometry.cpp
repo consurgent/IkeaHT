@@ -178,10 +178,17 @@ void ordered_edits() {
       }
     };
     run(std::array{a, b, c, b}, std::array{11u, 12u, 13u, 14u}, std::array{0u, 0u, 0u, 12u});
+    // Both a updates retain the lane. The next fingerprint also
+    // matches a, but c needs another lane. Execute c exactly once.
+    run(std::array{a, a, c, b}, std::array{15u, 11u, 13u, 14u}, std::array{11u, 15u, 13u, 14u});
     run(std::array{a, c, a, b, b, c}, std::array{0u, 18u, 21u, 1000u, 23u, 0u},
         std::array{11u, 13u, 0u, 14u, 1000u, 18u});
     CHECK(g.population == 2 && g.lookup(a).value == 21 && g.lookup(b).value == 23);
     CHECK(!g.lookup(c).found);
+    // After promotion a's old suffix can still match. Only a fresh
+    // check of the lane can distinguish stale bytes from a live value.
+    run(std::array{a, a, a, a}, std::array{22u, 300u, 24u, 25u}, std::array{21u, 22u, 300u, 24u});
+    CHECK(g.population == 2 && g.lookup(a).value == 25);
   }
 }
 int main() {

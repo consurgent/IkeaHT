@@ -230,19 +230,68 @@ class Writer {
       return repack && from(i) ? source->packing : fmt;
     };
     uint8_t predicted[wave_limit];
-    for (unsigned i = 0; i < w.size; ++i) {
-      auto p = probes.bucket(i);
-      auto lane = p.ctrl->preferred(p.q);
+    auto issue = [&](unsigned i, Probe p, unsigned lane) {
       predicted[i] = uint8_t(lane);
       auto& layout = format(i);
       auto* slot = p.slot(lane, layout);
       probes.address[i] = slot;
       prefetch_write(slot);
       prefetch_write(slot + layout.stride);
+    };
+    // Until the first missing fingerprint there is no need to select
+    // a vacancy. During migration some keys need both generations.
+    unsigned leading = 0;
+    if constexpr (!moving) {
+      for (; leading < w.size; ++leading) {
+        auto p = probes.bucket(leading);
+        auto hits = p.hits();
+        if (!hits)
+          break;
+        issue(leading, p, std::countr_zero(hits));
+      }
+    }
+    for (unsigned i = leading; i < w.size; ++i) {
+      auto p = probes.bucket(i);
+      issue(i, p, p.ctrl->preferred(p.q));
     }
 
-    Committed prefix{done};
-    for (auto& i = prefix.count; i < w.size; ++i) {
+    auto replace = [&](unsigned i, const Packing& layout) {
+      auto* slot = probes.address[i];
+      Answer before{layout.read(slot), true};
+      auto after = edit(i, before);
+      bool in_place = after.found && layout.value.fits(after.value);
+      if (in_place) [[likely]]
+        layout.update(slot, after.value);
+      else {
+        auto& here = changes[from(i)];
+        auto lane = predicted[i];
+        if (after.found) {
+          auto& g = here.generation;
+          auto code = w.codes[i];
+          g.write(g.probe(code), code, {lane}, after.value, work);
+        } else {
+          probes.ctrl[i]->erase(lane);
+          --here.net;
+        }
+      }
+      if constexpr (report)
+        w.answer(i, before);
+      return in_place;
+    };
+
+    // In-place edits preserve every predicted fingerprint, including
+    // aliases. Check the suffix and read the value at commit. A false
+    // match still needs executing. A removal has already committed.
+    Committed committed{done};
+    auto& i = committed.count;
+    while (i < leading &&
+           fmt.suffix(probes.address[i]) == (probes.quotient[i] >> Layout::fp_bits)) {
+      bool retained = replace(i, fmt);
+      ++i;
+      if (!retained)
+        break;
+    }
+    for (; i < w.size; ++i) {
       auto lane = predicted[i];
       auto& fmt = format(i);
       auto& here = changes[from(i)];
@@ -255,16 +304,8 @@ class Writer {
       if (moving && roles[i] == Location::crossing) [[unlikely]]
         before = exact(here, &changes[1], w, i, edit);
       else if (unsigned(ctrl.matches(lane, q)) & (fmt.suffix(slot) == suffix)) {
-        before = {fmt.read(slot), true};
-        auto after = edit(i, before);
-        if (after.found && fmt.value.fits(after.value)) [[likely]]
-          fmt.update(slot, after.value);
-        else if (after.found)
-          g.write(g.probe(w.codes[i]), w.codes[i], {lane}, after.value, work);
-        else {
-          ctrl.erase(lane);
-          --here.net;
-        }
+        replace(i, fmt);
+        continue;
       } else if (!(ctrl.matches(q) | unsigned(ctrl.maybe(q)))) {
         // Absence is established now. A preceding edit may still have
         // claimed the selected lane, even for an unrelated key.
