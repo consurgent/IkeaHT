@@ -3,10 +3,12 @@
 
 #include <ikea/ht.hpp>
 #include <numeric>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include "check.hpp"
+#include "violation.hpp"
 
 namespace ht = ikea::ht;
 template <class F>
@@ -19,7 +21,9 @@ void rejects(F f) {
   }
   CHECK(threw);
 }
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2)
+    test::mistake = argv[1];
   constexpr unsigned size = 75461, n = 6;
   std::vector<unsigned> keys(size), values(size);
   std::iota(keys.begin(), keys.end(), 1u);
@@ -46,7 +50,8 @@ int main() {
   CHECK(t.frozen() && t.workers() == n);
   auto after = t.stats();
   CHECK(before.storage_bytes == after.storage_bytes && after.worker_bytes > before.worker_bytes);
-  rejects([&] { set(0, 7); });
+  CHECK(set.closed());
+  test::violate("old-binding", [&] { set(0, 7); });
   std::vector<std::thread> threads;
   for (unsigned i = 0; i < n; ++i)
     threads.emplace_back([&, i] {
@@ -76,4 +81,5 @@ int main() {
   for (auto& thread : threads)
     thread.join();
   CHECK(t.size() == size && !t.pending());
+  CHECK(test::mistake.empty());
 }

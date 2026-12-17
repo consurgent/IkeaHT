@@ -26,9 +26,8 @@ struct Registration {
   Worker::Call guard;
 
   static Worker& checked(const std::shared_ptr<Session>& s) {
-    if (!s)
-      throw std::logic_error("binding on an empty handle");
-    s->check();
+    if (!s || s->closed())
+      throw std::logic_error("binding requires an open IkeaHT handle");
     return s->producer;
   }
   Registration(const std::shared_ptr<Session>& token, bool writes)
@@ -129,7 +128,8 @@ class Operation final : public Command {
     }
   }
 
-  void visit(Wave w, size_t base, const size_t* positions, const uint8_t* from) noexcept override {
+  void visit(Wave w, index_type base, const index_type* positions,
+             const uint8_t* from) noexcept override {
     if constexpr (reporting) {
       auto& state = session.status;
       auto mix = session.producer.owner.store.mix;

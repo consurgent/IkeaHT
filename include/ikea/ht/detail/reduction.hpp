@@ -7,6 +7,7 @@
 #include <memory>
 #include <new>
 
+#include "../types.hpp"
 #include "session.hpp"
 #include "wave.hpp"
 #include "word.hpp"
@@ -19,7 +20,7 @@ struct Reconstruction {
   Columns<capacity> rows;
   uint8_t from[wave_limit];
 
-  void finish(Command& op, size_t base, unsigned n) noexcept {
+  void finish(Command& op, index_type base, unsigned n) noexcept {
     op.deliver(rows.view(n), base, nullptr, from);
   }
 };
@@ -93,7 +94,7 @@ class Replies {
   struct Frame {
     Reconstruction<capacity> group;
     Command* op;
-    size_t base;
+    index_type base;
     unsigned count, waiting;
     Frame* next;
   };
@@ -105,7 +106,7 @@ class Replies {
  public:
   explicit Replies(size_t budget) : limit(unsigned(std::min<size_t>(32, budget / sizeof(Frame)))) {}
   size_t bytes() const noexcept { return frames ? limit * sizeof(Frame) : 0; }
-  bool reserve(Command& op, size_t index, unsigned total, const ReadGroup& in, unsigned n,
+  bool reserve(Command& op, index_type index, unsigned total, const ReadGroup& in, unsigned n,
                size_t& ticket) noexcept {
     if (n > capacity)
       return false;
@@ -132,7 +133,7 @@ class Replies {
     ++op.session.outstanding;
     return true;
   }
-  void accept(Wave w, const size_t* tickets) noexcept {
+  void accept(Wave w, const index_type* tickets) noexcept {
     for (unsigned i = 0; i < w.size; ++i) {
       auto& f = frames[tickets[i] / capacity];
       auto j = tickets[i] % capacity;

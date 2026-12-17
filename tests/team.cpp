@@ -10,11 +10,13 @@
 #include <latch>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include "check.hpp"
+#include "violation.hpp"
 
 namespace ht = ikea::ht;
 using T = ht::table<unsigned, unsigned>;
@@ -209,10 +211,8 @@ void delayed_peer() {
     t.progress(0);
   }
   CHECK(done);
-  try {
-    op(951, 4);
-    CHECK(false);
-  } catch (const std::logic_error&) {}
+  CHECK(op.closed());
+  test::violate("closed-reply", [&] { op(951, 4); });
 }
 
 void close_on_reply() {
@@ -228,10 +228,7 @@ void close_on_reply() {
   auto set = h.bind(ht::op::set, [&](auto r) {
     h.close();
     CHECK(r.key == key && r.index == rows++ && r.value == r.index);
-    try {
-      t.progress(0);
-      CHECK(false);
-    } catch (const std::logic_error&) {}
+    test::violate("nested-reply", [&] { t.progress(0); });
   });
   for (unsigned j = 1; j <= 5; ++j)
     set(key, j);
@@ -381,7 +378,9 @@ void budget() {
   }
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2)
+    test::mistake = argv[1];
   upstream();
   local_column();
   budget();
@@ -392,4 +391,5 @@ int main() {
   clients(4, 73, 256, 141971);
   // Half step, two first-touch turns per owner and unequal stripe lengths.
   clients(3, 128, 64, 18383, 450000);
+  CHECK(test::mistake.empty());
 }

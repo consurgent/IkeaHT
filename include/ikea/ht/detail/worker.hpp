@@ -6,13 +6,12 @@
 #include <atomic>
 #include <cassert>
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <utility>
 
+#include "../types.hpp"
 #include "layout.hpp"
 #include "owner.hpp"
 #include "reduction.hpp"
@@ -60,17 +59,17 @@ class alignas(64) Worker {
 
   struct Traversal {
     Command* op = nullptr;
-    size_t index = 0;
+    index_type index = 0;
     Cursor cursor;
   } scan;
 
-  void local(Command& op, Wave w, size_t index) noexcept {
+  void local(Command& op, Wave w, index_type index) noexcept {
     w.size = op.execute(owner, w, op.session.status.execution_error);
     op.deliver(w, index);
     owner.assist(std::max(1u, w.size));
   }
 
-  [[gnu::noinline]] bool reduce(Command& op, unsigned n, size_t index) noexcept {
+  [[gnu::noinline]] bool reduce(Command& op, unsigned n, index_type index) noexcept {
     ReadGroup group;
     unsigned kept = repetition.select(group, {input.codes, n});
     if (!kept)
@@ -90,7 +89,7 @@ class alignas(64) Worker {
     // Account for the whole accepted wave before servicing any replies.
     // Execution failures affect processed, never the assigned indices.
     auto& count = op.session.status.submitted;
-    size_t index = count;
+    index_type index = count;
     count += n;
     if (!closing && op.reply == Reply::lookup && repetition.eligible(n) && reduce(op, n, index))
       return;
@@ -158,9 +157,9 @@ class alignas(64) Worker {
   struct Call {
     Worker& w;
     Call(const Call&) = delete;
-    explicit Call(Worker& w) : w(w) {
+    explicit Call(Worker& w) noexcept : w(w) {
       if (w.entered)
-        throw std::logic_error("cannot reenter an active IkeaHT worker");
+        contract_violation("cannot reenter an active worker");
       w.entered = true;
       if (w.partial)
         w.partial->append_limit = 0;
@@ -171,8 +170,7 @@ class alignas(64) Worker {
       // Reopen only an admitted tail with index space for an entire
       // wave. Its final row must take the ordinary path to issue it.
       if (auto* s = w.partial;
-          s && !s->closed() &&
-          s->status.submitted <= std::numeric_limits<size_t>::max() - w.column_limit)
+          s && !s->closed() && s->status.submitted <= no_index - w.column_limit)
         s->append_limit = w.column_limit - 1;
       w.entered = false;
     }
@@ -220,9 +218,9 @@ class alignas(64) Worker {
     enqueue(s);
   }
 
-  bool active() const { return entered; }
+  bool active() const noexcept { return entered; }
 
-  bool progress() {
+  bool progress() noexcept {
     Call guard(*this);
     bool work;
     if (port)
@@ -253,11 +251,11 @@ class alignas(64) Worker {
     return work || owner.assist();
   }
 
-  size_t traverse(Command& op) {
+  index_type traverse(Command& op) noexcept {
     Call guard(*this);
     auto& s = op.session;
-    if (s.next_index() == std::numeric_limits<size_t>::max())
-      throw std::length_error("submission index overflow");
+    if (s.next_index() == no_index)
+      return s.reject(rejection::index_limit);
     s.phase = Session::Phase::running;
     run_pending();
     auto index = s.status.submitted++;
@@ -275,11 +273,11 @@ class alignas(64) Worker {
   // The token may outlive both the callable and the producer. Close
   // revokes the limit before either can disappear. Keep construction
   // of the one-row columns out of the ordinary append loop.
-  [[gnu::noinline]] size_t boundary(Command& op, Word key, Word value) {
+  [[gnu::noinline]] index_type boundary(Command& op, Word key, Word value) noexcept {
     return submit(op, Words(&key, 1), op.takes_values ? Words(&value, 1) : Words{});
   }
   template <bool assigned>
-  static size_t append(Session& s, Command* const& op, Word key, Word operand = 0) {
+  static index_type append(Session& s, Command* const& op, Word key, Word operand = 0) noexcept {
     unsigned i = s.queued;
     if (i < s.append_limit && s.command == op) [[likely]] {
       s.producer.input.codes[i] = key;
@@ -292,12 +290,14 @@ class alignas(64) Worker {
     return s.producer.boundary(*op, key, operand);
   }
 
-  size_t submit(Command& cmd, InputColumn keys, InputColumn values) {
+  index_type submit(Command& cmd, InputColumn keys, InputColumn values = Words{}) noexcept {
     Call guard(*this);
     auto& s = cmd.session;
-    size_t index = s.next_index();
-    if (keys.size() > std::numeric_limits<size_t>::max() - index)
-      throw std::length_error("submission index overflow");
+    index_type index = s.next_index();
+    if (cmd.takes_values && keys.size() != values.size()) [[unlikely]]
+      return s.reject(rejection::unequal_columns);
+    if (keys.size() > no_index - index) [[unlikely]]
+      return s.reject(rejection::index_limit);
     if (keys.empty())
       return index;
     // Serving an earlier request can destroy the admitting handle before

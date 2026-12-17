@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <utility>
 
 #include "../types.hpp"
@@ -14,6 +16,15 @@
 #include "word.hpp"
 
 namespace ikea::ht::detail {
+// A stale call can arrive after notification and even after the table
+// has gone. Diagnose broken lifetime and driver contracts without
+// dereferencing borrowed state or relying on assertions being enabled.
+[[noreturn]] inline void contract_violation(const char* reason) noexcept {
+  std::fprintf(stderr, "IkeaHT: %s\n", reason);
+  std::fflush(stderr);
+  std::terminate();
+}
+
 class Owner;
 class Worker;
 struct Session;
@@ -42,11 +53,11 @@ struct Command {
     }
     return done;
   }
-  void deliver(Wave, size_t, const size_t* = nullptr, const uint8_t* = nullptr) noexcept;
+  void deliver(Wave, index_type, const index_type* = nullptr, const uint8_t* = nullptr) noexcept;
 
  private:
   virtual void apply(Owner&, Wave, unsigned&) const = 0;
-  virtual void visit(Wave, size_t, const size_t*, const uint8_t*) noexcept = 0;
+  virtual void visit(Wave, index_type, const index_type*, const uint8_t*) noexcept = 0;
 };
 
 struct Session {
@@ -61,7 +72,7 @@ struct Session {
   Command* command = nullptr;
   unsigned queued = 0, append_limit = 0;
   completion status;
-  size_t next_index() const noexcept { return status.submitted + queued; }
+  index_type next_index() const noexcept { return status.submitted + queued; }
   std::unique_ptr<Command> commands;
   std::shared_ptr<Session> next;
   size_t outstanding = 0;
@@ -81,12 +92,14 @@ struct Session {
       status = {};
     phase = Phase::done;
   }
-  [[noreturn, gnu::noinline]] static void reject() {
-    throw std::logic_error("submission on a closed handle");
+  index_type reject(rejection reason) noexcept {
+    if (status.submission_error == rejection::none)
+      status.submission_error = reason;
+    return no_index;
   }
-  void check() const {
+  void check() const noexcept {
     if (closed()) [[unlikely]]
-      reject();
+      contract_violation("submission on a closed handle");
   }
 
  private:
@@ -95,12 +108,14 @@ struct Session {
 
 // Ordinary replies count original requests after any reconstruction.
 // Scan rows all share one request, accounted for at the terminal fragment.
-inline void Command::deliver(Wave w, size_t base, const size_t* positions,
+inline void Command::deliver(Wave w, index_type base, const index_type* positions,
                              const uint8_t* from) noexcept {
   if (reply != Reply::scan)
     session.status.processed += w.size;
   if (reply != Reply::receipt) {
-    session.status.delivered += w.size;
+    // One scan can deliver many rows for a single submission index.
+    auto& count = session.status.delivered;
+    count = std::min(count, UINT64_MAX - w.size) + w.size;
     visit(w, base, positions, from);
   }
 }

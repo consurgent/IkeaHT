@@ -9,7 +9,7 @@
 
 namespace ikea::ht {
 /// Source release of these headers. Use one version across the entire program.
-inline constexpr std::string_view version = "0.2.0-rc.1";
+inline constexpr std::string_view version = "0.2.0-rc.2";
 
 /// Table construction options. Defaults create one local mutable worker.
 struct config {
@@ -33,18 +33,33 @@ struct config {
   std::size_t transport_budget = std::size_t{256} << 20;
 };
 
+/// Positions count a stream of requests. Even a 32-bit process can
+/// submit more than four billion keys over the life of a handle.
+using index_type = std::uint64_t;
+
+/// A nonempty call returning this value admitted no requests. Check
+/// completion::submission_error for the first rejection on the handle.
+inline constexpr index_type no_index = UINT64_MAX;
+
+/// Why a call could not be admitted. Earlier and later work can succeed.
+enum class rejection {
+  none,             ///< Every call fit.
+  unequal_columns,  ///< Key and operand spans had different lengths.
+  index_limit,      ///< The call would exceed UINT64_MAX requests on this handle.
+};
+
 /// Final outcome available from handle::outcome() and passed once to
 /// the optional finish callback. Failures do not roll back committed
 /// work. Use handle::done() to test readiness. A default value
 /// describes a successful empty sequence.
 struct completion {
   /// Accepted requests across all bindings. A scan counts once.
-  std::size_t submitted = 0;
+  index_type submitted = 0;
   /// Successfully executed requests, including misses and silent edits.
   /// Other packets can succeed after one fails. This is not a retry offset.
-  std::size_t processed = 0;
-  /// Result callback invocations, including throws and individual scan rows.
-  std::size_t delivered = 0;
+  index_type processed = 0;
+  /// Result invocations including throws and scan rows, capped at UINT64_MAX.
+  index_type delivered = 0;
   /// First execution failure observed by the producer, or null.
   std::exception_ptr execution_error;
   /// First result callback exception, or null. Delivery continues after a throw.
@@ -52,9 +67,12 @@ struct completion {
   /// A scan lost its cursor to an edit or generation change. The rows
   /// already delivered may be incomplete. Discard them for an exact retry.
   bool scan_interrupted = false;
-  /// True when all requests succeeded and no result callback threw.
+  /// First rejection, if any. Rejected calls consume no indices.
+  rejection submission_error = rejection::none;
+  /// True when all submissions and requests succeeded and no visitor threw.
   explicit operator bool() const noexcept {
-    return processed == submitted && !execution_error && !callback_error && !scan_interrupted;
+    return submission_error == rejection::none && processed == submitted && !execution_error &&
+           !callback_error && !scan_interrupted;
   }
 };
 
@@ -62,7 +80,7 @@ struct completion {
 template <class Key, class Value = void>
 struct result {
   /// Zero-based index within this handle, shared by every row of one scan.
-  std::size_t index;
+  index_type index;
   /// The requested key or the key of a visited entry.
   Key key;
   /// Whether the key was present. Always true for a scan.
@@ -75,7 +93,7 @@ struct result {
 template <class Key>
 struct result<Key, void> {
   /// Zero-based index within this handle, shared by every row of one scan.
-  std::size_t index;
+  index_type index;
   /// The requested key or the key of a visited entry.
   Key key;
   /// Whether the key was present. Always true for a scan.
@@ -142,32 +160,43 @@ struct statistics {
 namespace op {
 /// Tag type of get.
 struct get_t {};
-/// Read membership and, for maps, the value.
+/// Bind with a result visitor. Submit keys to read membership and, for
+/// maps, the value. The visitor runs for misses too. Use result.index
+/// to place each answer in the original sequence.
 inline constexpr get_t get{};
 
 /// Tag type of set.
 struct set_t {};
-/// Insert a set member or assign a map value.
+/// Submit (key, value) for a map or just key for a set. Pass an optional
+/// visitor to bind to see each entry's state before assignment.
 inline constexpr set_t set{};
 
 /// Tag type of modify.
 struct modify_t {};
-/// Decide new membership or value from the current state on the owner.
+/// Bind a nonthrowing owner edit. For a map, use
+/// `[](auto, bool, auto& count) noexcept { ++count; }`
+/// to count occurrences. The first value starts at zero bits.
+/// For a set, return the new membership from (key, found).
 inline constexpr modify_t modify{};
 
 /// Tag type of combine.
 struct combine_t {};
-/// Modify a map with a separate operand per key.
+/// Bind a nonthrowing map edit taking (key, found, value&, operand).
+/// Submit a key and an operand per request. For example, add each
+/// incoming amount to a customer's running total.
 inline constexpr combine_t combine{};
 
 /// Tag type of erase.
 struct erase_t {};
-/// Remove the key if present.
+/// Remove the key if present. An optional visitor receives the prior
+/// state even when the key was absent.
 inline constexpr erase_t erase{};
 
 /// Tag type of scan.
 struct scan_t {};
-/// Visit all live entries, using one submission index for the traversal.
+/// Bind a result visitor and call the binding with no arguments. All
+/// entries share one submission index. Check the outcome for interruption
+/// before using the rows.
 inline constexpr scan_t scan{};
 }  // namespace op
 

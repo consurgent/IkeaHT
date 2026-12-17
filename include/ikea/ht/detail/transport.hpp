@@ -13,6 +13,7 @@
 #include <thread>
 #endif
 
+#include "../types.hpp"
 #include "layout.hpp"
 #include "owner.hpp"
 #include "reduction.hpp"
@@ -32,10 +33,10 @@ class Port {
     unsigned count = 0, done = 0;
     Fragment fragment = Fragment::last;
     bool grouped = false;
-    size_t index = 0;
+    index_type index = 0;
     std::exception_ptr error;
     Word *codes, *values;
-    size_t* positions;
+    index_type* positions;
     uint8_t* found;
     // Keep raw and representative rows together. Switching between
     // them must not publish a nearly empty box on every lane.
@@ -68,7 +69,7 @@ class Port {
   std::unique_ptr<Receiver[]> receive;
   std::unique_ptr<Box[]> boxes;
   std::unique_ptr<Word[]> data;
-  std::unique_ptr<size_t[]> indices;
+  std::unique_ptr<index_type[]> indices;
   std::unique_ptr<uint8_t[]> answers;
   unsigned incoming = 0, outgoing = 0, full = 0;
   Replies replies;
@@ -221,7 +222,7 @@ class Port {
 
   static constexpr size_t ends = sizeof(Sender) + sizeof(Receiver);
   static constexpr size_t box_bytes(unsigned rows) {
-    return sizeof(Box) + rows * (2 * sizeof(Word) + sizeof(size_t) + sizeof(uint8_t));
+    return sizeof(Box) + rows * (2 * sizeof(Word) + sizeof(index_type) + sizeof(uint8_t));
   }
   static size_t fixed_bytes(unsigned n, unsigned rows, unsigned credits) {
     return sizeof(Port) + n * (ends + credits * box_bytes(rows));
@@ -256,7 +257,7 @@ class Port {
         receive(new Receiver[a.workers]),
         boxes(new Box[size_t(a.workers) * depth]),
         data(new Word[size_t(a.workers) * depth * capacity * 2]),
-        indices(new size_t[size_t(a.workers) * depth * capacity]),
+        indices(new index_type[size_t(a.workers) * depth * capacity]),
         answers(new uint8_t[size_t(a.workers) * depth * capacity]),
         replies(spare) {
     for (unsigned i = 0; i < a.workers; ++i) {
@@ -309,7 +310,7 @@ class Port {
     // there, even when one box completed several frames.
     return replies.deliver() || deliver() || work;
   }
-  void scan(Command& cmd, size_t index, Owner& owner) noexcept {
+  void scan(Command& cmd, index_type index, Owner& owner) noexcept {
     if (current)
       seal();
     auto& s = cmd.session;
@@ -325,7 +326,7 @@ class Port {
       publish(lane);
     }
   }
-  bool reduce(Command& cmd, size_t base, unsigned total, ReadGroup& group, unsigned n,
+  bool reduce(Command& cmd, index_type base, unsigned total, ReadGroup& group, unsigned n,
               Owner& owner) noexcept {
     size_t ticket;
     if (!replies.reserve(cmd, base, total, group, n, ticket))
@@ -335,7 +336,7 @@ class Port {
     service(owner);
     return true;
   }
-  void route(Command& cmd, Wave w, size_t base, Owner* owner, bool grouped = false) noexcept {
+  void route(Command& cmd, Wave w, index_type base, Owner* owner, bool grouped = false) noexcept {
     if (current && current != &cmd)
       seal();
     current = &cmd;

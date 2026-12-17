@@ -3,7 +3,9 @@
 
 #include <cstdlib>
 #include <ikea/ht.hpp>
+#include <new>
 #include <numeric>
+#include <span>
 #include <vector>
 
 #include "check.hpp"
@@ -251,7 +253,7 @@ void partial_handoff() {
   CHECK(t.size() == n && t.settled() && seen == n);
 }
 
-void failed_packet(bool report, unsigned width, bool local = false) {
+void failed_packet(bool report, unsigned width, bool local = false, bool combined = false) {
   ht::table<unsigned, unsigned> t({.seed = 7,
                                    .probe_width = width,
                                    .workers = 2,
@@ -280,9 +282,17 @@ void failed_packet(bool report, unsigned width, bool local = false) {
     value = ++calls == 1 ? 2 : ~0u;
   };
   unsigned repeated[] = {key, key, key};
+  if (combined) {
+    auto set = edit.bind(ht::op::set);
+    CHECK(set(repeated, std::span(repeated, 2)) == ht::no_index);
+  }
   fail_array = true;
   if (report)
-    edit.bind(ht::op::modify, change, [](auto r) { CHECK(!r.index && r.value == 1); })(repeated);
+    edit.bind(ht::op::modify, change, [combined](auto r) {
+      CHECK(!r.index && r.value == 1);
+      if (combined)
+        throw 17;
+    })(repeated);
   else
     edit.bind(ht::op::modify, change)(repeated);
   // Another packet must see exactly the committed prefix.
@@ -291,11 +301,15 @@ void failed_packet(bool report, unsigned width, bool local = false) {
   CHECK(fail_array != local);
   drain();
   CHECK(edit.done() && !edit.outcome());
-  if (report)
+  if (report) {
     CHECK(edit.outcome().execution_error == end.execution_error);
-  else
+    CHECK(edit.outcome().callback_error == end.callback_error);
+    CHECK(edit.outcome().submission_error == end.submission_error);
+  } else
     end = edit.outcome();
-  CHECK(!fail_array && end.execution_error && !end.callback_error && calls == 2);
+  CHECK(!fail_array && end.execution_error && calls == 2);
+  CHECK(bool(end.callback_error) == combined);
+  CHECK(end.submission_error == (combined ? ht::rejection::unequal_columns : ht::rejection::none));
   CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == (report ? 2u : 1u));
 }
 
@@ -332,5 +346,8 @@ int main() {
     failed_packet(report, 8);
     failed_packet(report, 1);  // The failing row starts a later execution turn.
   }
+  // A rejected span, a failing write and a throwing result visitor
+  // survive independently in the same completion.
+  failed_packet(true, 1, false, true);
   optional_reconstruction();
 }

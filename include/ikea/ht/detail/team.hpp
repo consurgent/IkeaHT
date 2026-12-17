@@ -12,6 +12,7 @@
 #include "../types.hpp"
 #include "layout.hpp"
 #include "overflow.hpp"
+#include "session.hpp"
 #include "store.hpp"
 #include "transport.hpp"
 #include "wave.hpp"
@@ -120,8 +121,10 @@ class Team {
     return true;
   }
 
-  bool progress(unsigned i) {
-    bool work = at(i).progress();
+  bool progress(unsigned i) noexcept {
+    if (i >= count()) [[unlikely]]
+      contract_violation("progress requires a worker on the current team");
+    bool work = workers[i].progress();
     return retire(i) || work;
   }
   // Keep the explicit maintenance path, including retirement and

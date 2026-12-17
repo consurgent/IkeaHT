@@ -40,9 +40,10 @@ struct History {
 
   void answer(ht::result<Key, Value> r) {
     CHECK(r.index < expected.size());
-    auto& e = expected[r.index];
+    auto i = static_cast<std::size_t>(r.index);
+    auto& e = expected[i];
     if (r.key != e.key || r.value != e.value || r.found != e.found || e.delivered) {
-      std::fprintf(stderr, "index=%zu key=%u expected=%u duplicate=%d\n", r.index, unsigned(r.key),
+      std::fprintf(stderr, "index=%zu key=%u expected=%u duplicate=%d\n", i, unsigned(r.key),
                    unsigned(e.key), int(e.delivered));
       CHECK(false);
     }

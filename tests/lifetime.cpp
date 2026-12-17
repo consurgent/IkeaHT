@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <functional>
 #include <ikea/ht.hpp>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -14,19 +13,76 @@
 #include <vector>
 
 #include "check.hpp"
+#include "violation.hpp"
 
 namespace ht = ikea::ht;
 using T = ht::table<unsigned, unsigned>;
 using H = ht::handle<unsigned, unsigned>;
-template <class F>
-void rejects(F call) {
-  bool failed = false;
+
+void cannot_bind(H& h) {
   try {
-    call();
-  } catch (const std::logic_error&) {
-    failed = true;
-  }
-  CHECK(failed);
+    h.bind(ht::op::set);
+    CHECK(false);
+  } catch (const std::logic_error&) {}
+}
+
+// Check each expression a caller relies on. A throwing visitor is a
+// valid choice even in a nonthrowing driver.
+void execution() {
+  T t;
+  test::violate("worker-number", [&] { t.progress(1); });
+  test::violate("pending-table", [] {
+    auto active = std::make_unique<T>();
+    auto h = active->prepare();
+    active.reset();
+  });
+  ht::completion end;
+  auto h = t.prepare([&](ht::completion c) noexcept {
+    test::violate("nested-finish", [&] { t.progress(); });
+    end = c;
+  });
+  unsigned seen = 0;
+  auto visit = [&](auto r) {
+    CHECK(r.value == 17);
+    if (!seen++)
+      throw 64;
+  };
+  auto set = h.bind(ht::op::set);
+  auto get = h.bind(ht::op::get, visit);
+  auto scan = h.bind(ht::op::scan, visit);
+  const unsigned keys[] = {7, 7};
+  const auto column = std::span<const unsigned>(keys);
+  static_assert(sizeof(ht::index_type) == 8);
+  static_assert(noexcept(get(7u)));
+  static_assert(noexcept(get(keys)));
+  static_assert(noexcept(get(column)));
+  static_assert(noexcept(set(7u, 17u)));
+  static_assert(noexcept(set(column, column)));
+  static_assert(noexcept(scan()));
+  static_assert(noexcept(h.close()));
+  static_assert(noexcept(get.closed()));
+  static_assert(noexcept(t.pending()));
+  static_assert(noexcept(t.progress()));
+  static_assert(noexcept(t.progress(0)));
+  static_assert(noexcept(h.done()));
+  static_assert(noexcept(h.outcome()));
+  static_assert(noexcept(bool(h.outcome())));
+  CHECK(!get.closed() && !h.done());
+  CHECK(set(7, 17) == 0);
+  CHECK(set(column.first(1), column) == ht::no_index);
+  CHECK(get(7) == 1 && get(keys) == 2);
+  CHECK(scan() == 4);
+  h.close();
+  CHECK(get.closed() && set.closed() && scan.closed());
+  cannot_bind(h);
+  test::violate("closed-scan", [&] { scan(); });
+  while (t.pending())
+    t.progress();
+  CHECK(h.done() && !h.outcome() && !end);
+  CHECK(end.submitted == 5 && end.processed == 5 && end.delivered == 4 && seen == 4);
+  CHECK(end.submission_error == ht::rejection::unequal_columns);
+  CHECK(h.outcome().submission_error == end.submission_error);
+  CHECK(end.callback_error && !end.execution_error && !end.scan_interrupted);
 }
 
 void boundaries() {
@@ -40,7 +96,7 @@ void boundaries() {
   auto set = h.bind(ht::op::set);
   unsigned keys[] = {1, 2};
   unsigned vals[] = {0, 4};
-  rejects([&] { set(keys, std::span(vals, 1)); });
+  CHECK(set(keys, std::span(vals, 1)) == ht::no_index);
   CHECK(set(keys, vals) == 0);
   keys[0] = 4;
   vals[1] = 7;
@@ -48,10 +104,14 @@ void boundaries() {
   h.close();
   h.close();
   CHECK(t.size() == 0 && t.pending() == 1 && !finishes);
-  rejects([&] { set(3, 3); });
+  CHECK(set.closed());
+  test::violate("closed-row", [&] { set(3, 3); });
+  test::violate("closed-span", [&] { set(keys, vals); });
   while (t.pending())
     t.progress();
-  CHECK(end && end.submitted == 2 && !end.delivered && finishes == 1 && t.size() == 2);
+  CHECK(!end && end.submission_error == ht::rejection::unequal_columns);
+  CHECK(end.processed == 2 && end.submitted == 2 && !end.delivered && finishes == 1 &&
+        t.size() == 2);
   unsigned visited = 0;
   auto again = t.prepare([&](ht::completion c) noexcept {
     CHECK(c && c.delivered == 3);
@@ -75,7 +135,7 @@ void boundaries() {
 void outcome() {
   T t;
   auto h = t.prepare();
-  rejects([&] { (void)h.outcome(); });
+  test::violate("open-outcome", [&] { (void)h.outcome(); });
   unsigned visited = 0;
   auto get = h.bind(ht::op::get, [&](auto r) {
     CHECK(!r.found && r.index == visited++);
@@ -87,12 +147,14 @@ void outcome() {
   get(more);
   h.close();
   CHECK(!h.done());
-  rejects([&] { (void)h.outcome(); });
+  test::violate("pending-outcome", [&] { (void)h.outcome(); });
   auto kept = std::move(h);
+  cannot_bind(h);
   while (t.pending())
     t.progress();
   CHECK(!h.done() && kept.done() && visited == 3);
-  rejects([&] { (void)h.outcome(); });
+  cannot_bind(kept);
+  test::violate("moved-outcome", [&] { (void)h.outcome(); });
   auto end = kept.outcome();
   CHECK(!end && end.delivered == 3 && end.submitted == 3 && end.processed == 3);
   CHECK(!end.execution_error && end.callback_error && !kept.outcome());
@@ -121,7 +183,8 @@ void setup() {
     return read;
   }();
   CHECK(!t.pending() && !finishes && marker.expired());
-  rejects([&] { stale(1); });
+  CHECK(stale.closed());
+  test::violate("setup-drop", [&] { stale(1); });
   auto empty = t.prepare(0, finish);
   empty.close();
   CHECK(!empty.done() && !finishes && t.pending() == 1);
@@ -146,8 +209,9 @@ void discard_during_setup() {
   };
   auto last = h->bind(ht::op::get, Drop(h));
   CHECK(!t.pending());
-  rejects([&] { first(7, 42); });
-  rejects([&] { last(7); });
+  CHECK(first.closed() && last.closed());
+  test::violate("setup-discard", [&] { first(7, 42); });
+  test::violate("setup-attach", [&] { last(7); });
 }
 
 // An earlier handle can release this one after admission but before
@@ -168,7 +232,7 @@ void discard_during_admission() {
   while (t.pending())
     t.progress();
   CHECK(first.outcome() && finished == 1 && t.size() == 1);
-  rejects([&] { put(3, 5); });
+  CHECK(put.closed());
 }
 
 void exception_lifetime(bool detached) {
@@ -191,7 +255,7 @@ void exception_lifetime(bool detached) {
     return get;
   }();
   CHECK(marker.expired());
-  rejects([&] { held(1); });
+  CHECK(held.closed());
 }
 
 void callback_close() {
@@ -207,7 +271,7 @@ void callback_close() {
     auto get = h->bind(ht::op::get, [&](auto r) {
       ++callbacks;
       CHECK(!r.found && r.index == r.key);
-      rejects([&] { t.progress(); });
+      test::violate("nested-drive", [&] { t.progress(); });
       if (r.index == when)
         h.reset();
       if (r.index == 1 || r.index == 5)
@@ -220,7 +284,7 @@ void callback_close() {
     CHECK(!h && n == 1 && callbacks == 10);
     CHECK(!status && status.callback_error && !status.execution_error);
     CHECK(status.submitted == 10 && status.processed == 10 && status.delivered == 10);
-    rejects([&] { get(0); });
+    CHECK(get.closed());
   }
 }
 
@@ -259,7 +323,7 @@ void interleave() {
   }
   a = std::move(b);
   CHECK(finished == 0);
-  rejects([&] { inc(5); });
+  CHECK(inc.closed());
   a.close();
   while (t.pending())
     t.progress();
@@ -278,7 +342,8 @@ void queued(unsigned width) {
   size_t next = 0, delivered = 0;
   unsigned completed = 0;
   auto h = t.prepare([&](ht::completion c) noexcept {
-    CHECK(c && c.submitted == next && c.delivered == next && delivered == next);
+    CHECK(!c && c.submission_error == ht::rejection::unequal_columns);
+    CHECK(c.processed == next && c.submitted == next && c.delivered == next && delivered == next);
     ++completed;
   });
   auto other = t.prepare([&](ht::completion c) noexcept {
@@ -302,7 +367,7 @@ void queued(unsigned width) {
     CHECK(copy(std::span<const unsigned>{}, std::span<const unsigned>{}) == next);
     CHECK(add(key, value) == next);
     next += key.size();
-    rejects([&] { copy(key, std::span(value).first(3)); });
+    CHECK(copy(key, std::span(value).first(3)) == ht::no_index);
     t.maintain();
     if (round % 3 == 0)
       t.progress();
@@ -310,7 +375,7 @@ void queued(unsigned width) {
   other.close();
   CHECK(copy(7, 1) == next++);
   h.close();
-  rejects([&] { copy(7, 1); });
+  CHECK(copy.closed() && add.closed());
   while (t.pending())
     t.progress();
   CHECK(completed == 2 && t.size() == 2);
@@ -322,7 +387,7 @@ void reenter_binding() {
   std::function<void()> retry;
   auto get = h.bind(ht::op::get, [&](auto r) {
     CHECK(!r.found && r.index == r.key);
-    rejects(retry);
+    test::violate("nested-submit", retry);
   });
   retry = [&] { get(42); };
   for (unsigned i = 0; i < 11; ++i)
@@ -360,11 +425,11 @@ void binding_ownership() {
   second = to->bind(ht::op::get, [](auto r) { CHECK(r.index == 3); });
   CHECK(first(7) == 2 && second(8) == 3);
   to.reset();
-  rejects([&] { first(5); });
+  CHECK(first.closed());
   while (t.pending())
     t.progress();
   CHECK(delivered == 3 && completed == 1);
-  rejects([&] { second(6); });
+  CHECK(second.closed());
 }
 
 // A callable can own objects that drive other handles on destruction.
@@ -385,12 +450,12 @@ void callable_lifetime() {
     bool active = false;
     Visitor(T& t, H& h, unsigned& n) : table(t), peer(h), count(n) {}
     Visitor(Visitor&& other) : Visitor(other.table, other.peer, other.count) {
-      rejects([&] { table.progress(); });
+      test::violate("nested-construction", [&] { table.progress(); });
       active = true;
     }
     ~Visitor() {
       if (active) {
-        rejects([&] { table.maintain(); });
+        test::violate("nested-destruction", [&] { table.maintain(); });
         peer.close();
         ++count;
       }
@@ -405,7 +470,7 @@ void callable_lifetime() {
   while (t.pending())
     t.progress();
   CHECK(completed == 2 && destroyed == 1);
-  rejects([&] { read(3); });
+  CHECK(read.closed());
 }
 
 void close_during_bind() {
@@ -431,7 +496,7 @@ void close_during_bind() {
     bool caught = false;
     try {
       auto get = h.bind(ht::op::get, Closing(h, fail));
-      rejects([&] { get(9); });
+      CHECK(get.closed());
     } catch (const std::runtime_error&) {
       caught = true;
     }
@@ -442,16 +507,18 @@ void close_during_bind() {
   }
 }
 
-// Start just below the index limit without queuing a size_t worth of
+// Start just below the index limit without issuing 2^64
 // requests. The first wave can use the fast append and the last cannot.
-void index_limit() {
+void index_limit(bool many_scan_rows) {
   using namespace ht::detail;
-  constexpr auto limit = std::numeric_limits<size_t>::max();
+  constexpr auto limit = ht::no_index;
   Team team({.probe_width = 4}, true);
   auto& w = team.at(0);
   auto finish = [](ht::completion) noexcept {};
   Listener<decltype(finish)> session(w, finish);
   session.status.submitted = session.status.processed = limit - 7;
+  if (many_scan_rows)
+    session.status.delivered = limit - 3;
   size_t seen = 0;
   auto visit = [&](auto r) { CHECK(r.index == limit - 7 + seen++); };
   Operation<unsigned, unsigned, ht::op::get_t, Silent, decltype(visit)> read(session, Silent{},
@@ -461,16 +528,23 @@ void index_limit() {
   for (size_t i = 0; i < 6; ++i)
     CHECK(Worker::append<false>(session, &read, i, 0) == limit - 7 + i);
   Word keys[] = {7, 8};
-  rejects([&] { w.submit(read, Words(keys), Words{}); });
+  CHECK(w.submit(read, Words(keys)) == ht::no_index);
+  CHECK(session.status.submission_error == ht::rejection::index_limit);
+  CHECK(session.next_index() == limit - 1);
   CHECK(Worker::append<false>(session, &read, 7, 0) == limit - 1);
-  rejects([&] { Worker::append<false>(session, &read, 8, 0); });
-  rejects([&] { w.traverse(scan); });
+  CHECK(Worker::append<false>(session, &read, 8, 0) == ht::no_index);
+  CHECK(w.traverse(scan) == ht::no_index);
   CHECK(w.submit(read, Words{}, Words{}) == limit);
   CHECK(w.progress());
-  CHECK(seen == 7 && session.status && session.status.submitted == limit);
+  CHECK(seen == 7 && !session.status && session.status.submitted == limit);
+  CHECK(session.status.processed == limit);
+  CHECK(session.status.delivered == (many_scan_rows ? limit : 7));
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2)
+    test::mistake = argv[1];
+  execution();
   setup();
   outcome();
   discard_during_setup();
@@ -480,7 +554,8 @@ int main() {
   boundaries();
   callback_close();
   auto closed = closed_binding();
-  rejects([&] { closed(1); });
+  CHECK(closed.closed());
+  test::violate("table-gone", [&] { closed(1); });
   interleave();
   for (auto width : {1u, 2u, 3u, 16u, 127u, 256u})
     queued(width);
@@ -488,5 +563,7 @@ int main() {
   binding_ownership();
   callable_lifetime();
   close_during_bind();
-  index_limit();
+  index_limit(false);
+  index_limit(true);
+  CHECK(test::mistake.empty());
 }

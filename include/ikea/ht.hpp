@@ -4,7 +4,6 @@
 
 #include <atomic>
 #include <cstddef>
-#include <exception>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -49,8 +48,10 @@ class routing {
 
 /// A copyable callable returned by handle::bind. The operation fixes
 /// its inputs. Pass a key, a key and operand, or no arguments for a scan.
-/// Copies share one callback and index sequence. A copy can outlive
-/// the handle, but submitting through it after close throws std::logic_error.
+/// Copies share one callback and index sequence. They can outlive the
+/// handle. Use closed() to check for closure from a callback. Submitting
+/// after close or reentering a worker terminates. The calls themselves
+/// are nonthrowing. Argument construction happens before the call.
 template <class Action, detail::Payload... Columns>
 class binding {
   template <detail::Payload, detail::ValueType>
@@ -61,23 +62,18 @@ class binding {
   binding(std::shared_ptr<detail::Session> s, detail::Command* cmd)
       : session(std::move(s)), command(cmd) {}
 
-  template <class K, class V = std::byte>
-  std::size_t submit(std::span<const K> keys, std::span<const V> values = {}) const {
-    session->check();
-    if constexpr (sizeof...(Columns) == 2)
-      if (keys.size() != values.size())
-        throw std::invalid_argument("key and value counts differ");
-    return session->producer.submit(*command, keys, values);
-  }
-
  public:
   /// Make an alias. Moving a binding also leaves the original usable.
   binding(const binding&) noexcept = default;
   /// Replace this alias. Previously submitted requests still run.
   binding& operator=(const binding&) noexcept = default;
+  /// True once the handle stops accepting work, including closure from
+  /// a callback. Check on the producer between calls. Delivery can continue.
+  [[nodiscard]] bool closed() const noexcept { return session->closed(); }
   /// Queue one request and return its index within the handle. Call a
   /// scan with no arguments. All rows in that scan share its index.
-  std::size_t operator()(const Columns&... row) const {
+  /// Returns no_index if the handle has run out of indices.
+  index_type operator()(const Columns&... row) const noexcept {
     if constexpr (sizeof...(Columns) == 0) {
       session->check();
       return session->producer.traverse(*command);
@@ -85,13 +81,15 @@ class binding {
       return detail::Worker::append<sizeof...(Columns) == 2>(*session, command,
                                                              detail::bits(row)...);
   }
-  /// Submit equal-length columns and return the first index. An empty
-  /// span returns the next index. Unequal lengths throw std::invalid_argument.
-  /// Inputs are borrowed until return. Results may arrive later.
-  std::size_t operator()(std::span<const Columns>... columns) const
+  /// Return the first index. Unequal lengths or insufficient indices
+  /// reject the entire call, return no_index and fail the completion.
+  /// Empty columns return the next index without consuming it. Inputs
+  /// are borrowed until return. Results may arrive later.
+  index_type operator()(std::span<const Columns>... columns) const noexcept
     requires(sizeof...(Columns) > 0)
   {
-    return submit(columns...);
+    session->check();
+    return session->producer.submit(*command, columns...);
   }
 };
 
@@ -100,17 +98,20 @@ class binding {
 /// on the same key execute in submission order within this handle. Results
 /// can arrive in any order, including during another submission.
 ///
-/// Each bind allocates and owns its decayed callables until just before
-/// completion. Keep any referenced objects alive through completion. Copies
-/// of the binding share those callables and may outlive the closed handle.
-/// Binding or submitting after close throws std::logic_error. A result or
-/// completion callback may close a handle on its own producer. No other
-/// call that drives that worker may reenter it.
+/// Each bind can throw during allocation or callable construction. The
+/// session owns its decayed callables until just before completion. Keep
+/// referenced objects alive through completion. Copies of the binding
+/// share those callables and may outlive the closed handle. Binding on
+/// a closed or moved-from handle or binding an edit on a frozen table
+/// throws std::logic_error. Submitting after close terminates.
+/// A producer callback may close a handle on its own producer.
+/// Reentering that worker to drive more work terminates.
 ///
 /// Bindings return the first index assigned by a call. Spans borrow their
 /// inputs until return and leave completion to the caller. Submission may
 /// wait for a peer to supply a transport credit. Throwing result visitors
 /// are recorded in completion::callback_error and delivery continues.
+/// Check the completion even if all submissions returned valid indices.
 template <detail::Payload Key, detail::ValueType Value = void>
 class handle {
   friend class table<Key, Value>;
@@ -161,10 +162,10 @@ class handle {
     return token && token->phase == detail::Session::Phase::done;
   }
   /// Copy this handle's final counts and errors. Test the returned completion
-  /// for success. Throws std::logic_error unless done() is true.
-  [[nodiscard]] completion outcome() const {
+  /// for success. Calling before done() is true terminates.
+  [[nodiscard]] completion outcome() const noexcept {
     if (!done())
-      throw std::logic_error("IkeaHT handle has no completed outcome");
+      detail::contract_violation("outcome requires a completed handle");
     return token->status;
   }
 
@@ -248,7 +249,7 @@ class table {
   /// pending sessions calls std::terminate. Settlement is optional.
   ~table() {
     if (pending())
-      std::terminate();
+      detail::contract_violation("destroying a table with unfinished sessions");
   }
   /// Number of independent contexts. Only one thread may drive each context.
   unsigned workers() const noexcept { return team.count(); }
@@ -284,8 +285,9 @@ class table {
   /// team and its progress remain intact.
   [[nodiscard]] bool resize_shards(unsigned n) { return team.resize(n); }
   /// Start a sequence on the given worker, defaulting to worker zero.
-  /// Bind operations, submit, close and drive progress. Inspect the handle's
-  /// outcome() after completion. Allocation can throw. An invalid worker
+  /// Prepare and bind before submitting. Submission, close(), progress(),
+  /// done() and outcome() are noexcept. Check outcome() on the producer
+  /// after done() is true. Allocation can throw here. An invalid worker
   /// throws std::out_of_range. Setup alone creates no duty to drive progress
   /// if the handle is destroyed before accepting work or calling close().
   [[nodiscard]] handle<Key, Value> prepare(unsigned worker = 0) {
@@ -300,9 +302,9 @@ class table {
   }
   /// Allocate a session on this producer. It calls finish(completion) once
   /// from progress after close and final delivery. The callable must be
-  /// noexcept. A bad worker index throws std::out_of_range. On a synchronous
-  /// exception after admission, close and drive the session as usual.
-  /// Destroying an unused open handle discards the callback.
+  /// noexcept. A bad worker index throws std::out_of_range. Allocation or
+  /// construction of the callable can throw. Destroying an unused open
+  /// handle discards the callback.
   template <class F>
   handle<Key, Value> prepare(unsigned index, F&& finish) {
     static_assert(std::is_nothrow_invocable_v<std::decay_t<F>&, completion>,
@@ -315,11 +317,12 @@ class table {
   /// the producer's driver. Return whether this call did work. False can
   /// mean waiting for a peer. Drive every mutable worker until all producers
   /// have stopped submitting and pending() is zero.
-  bool progress(unsigned worker = 0) { return team.progress(worker); }
+  /// An invalid worker or reentrant call terminates.
+  bool progress(unsigned worker = 0) noexcept { return team.progress(worker); }
   /// Assist a bounded amount of storage work on this worker. Returns
   /// whether it did work. Drive all workers to settle a table. Also retries
-  /// a stalled automatic step and propagates errors. This does not deliver
-  /// replies or finish sessions.
+  /// a stalled automatic step and propagates errors. An invalid worker
+  /// throws std::out_of_range. Does not deliver replies or finish sessions.
   bool maintain(unsigned worker = 0) { return team.maintain(worker); }
   /// At a quiescent boundary, check for unfinished storage work.
   /// Completion of every session does not imply settlement.
