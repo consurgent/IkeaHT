@@ -41,8 +41,8 @@ class Team {
       incoming.emplace_back(store, per ? box_capacity : probe_width,
                             freeze ? Stripes{} : Stripes(next, i));
       if (per)
-        incoming.back().port =
-            std::make_unique<Port>(next, box_capacity, credits, probe_width, budget / count - per);
+        incoming.back().port = std::make_unique<Port>(next, i, box_capacity, credits, probe_width,
+                                                      budget / count - per);
     }
     if (per)
       for (unsigned dst = 0; dst < count; ++dst)

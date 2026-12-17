@@ -93,11 +93,20 @@ class alignas(64) Worker {
     count += n;
     if (!closing && op.reply == Reply::lookup && repetition.eligible(n) && reduce(op, n, index))
       return;
-    if (port)
-      port->route(op, {input.codes, op.takes_values ? input.values : nullptr, nullptr, n}, index,
-                  closing ? nullptr : &owner);
-    else
-      local(op, input.view(n), index);
+    if (!port)
+      return local(op, input.view(n), index);
+    // Close may publish a tail but must never run user code. A full
+    // local column can skip both copies and still give peers a turn
+    // between execution waves, even in a long prepartitioned stream.
+    unsigned width = closing ? 0 : port->direct_width(op, {input.codes, n});
+    if (!width)
+      return port->route(op, {input.codes, op.takes_values ? input.values : nullptr, nullptr, n},
+                         index, closing ? nullptr : &owner);
+    for (unsigned i = 0; i < n; i += width) {
+      local(op, {input.codes + i, input.values + i, input.found + i, std::min(width, n - i)},
+            index + i);
+      port->service(owner);
+    }
   }
   void run_pending(bool closing = false) noexcept {
     if (!partial)

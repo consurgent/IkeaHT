@@ -34,6 +34,7 @@ class Permutation {
  public:
   explicit constexpr Permutation(Word seed)
       : multiplier(uint32_t(scatter(seed)) | 1), undo(inverse(multiplier)) {}
+  bool operator==(const Permutation&) const = default;
   constexpr Word operator()(Word key) const {
     auto x = key ^ (key >> 13);
     x ^= x >> 26;
@@ -107,6 +108,7 @@ struct Layout {
 // distributes one period, then repeats the same assignment for children.
 struct Assignment {
   unsigned workers, period;
+  bool operator==(const Assignment&) const = default;
   unsigned owner(Word code) const {
     auto stripe = unsigned(code >> Layout::region_bits) & (period - 1);
     // The period is the region count of a generation, always a power

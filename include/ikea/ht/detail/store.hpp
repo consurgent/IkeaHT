@@ -40,7 +40,6 @@ inline Field suffix_field(Field estimate, Layout from, Layout to) {
 class Store {
   std::mutex publication;
   std::atomic<Generation*> latest = nullptr;
-  unsigned owners;
   Layout initial;
 
   static void account(statistics& s, const Generation& g) {
@@ -59,16 +58,17 @@ class Store {
   const Permutation mix;
   const Word salt;
   const bool map;
+  Assignment placement;
   bool frozen = false;
   std::unique_ptr<Generation> current;
   alignas(64) std::atomic<size_t> sessions = 0;
 
   Store(config c, bool with_values)
-      : owners(c.workers),
-        initial(Layout::reserve(c.initial_capacity, c.workers)),
+      : initial(Layout::reserve(c.initial_capacity, c.workers)),
         mix(c.seed ? c.seed : random_word()),
         salt(random_word()),
-        map(with_values) {}
+        map(with_values),
+        placement{c.workers, initial.regions} {}
 
   unsigned families() const noexcept {
     if (!current)
@@ -83,12 +83,12 @@ class Store {
       initial = Layout(next.period, false);
     if (current && current->source)
       current->expect_owners(next.workers);
-    owners = next.workers;
+    placement = next;
     frozen = read_only;
   }
 
   Generation* observe() const noexcept {
-    if (owners == 1)
+    if (placement.workers == 1)
       return current.get();
     return latest.load(std::memory_order_acquire);
   }
@@ -127,7 +127,7 @@ class Store {
       return false;
     auto next = std::make_unique<Generation>(layout, Packing(k, v), salt);
     next->source = std::move(current);
-    next->expect_owners(owners);
+    next->expect_owners(placement.workers);
     current = std::move(next);
     latest.store(current.get(), std::memory_order_release);
     return true;

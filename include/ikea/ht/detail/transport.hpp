@@ -59,7 +59,7 @@ class Port {
     unsigned read = 0;
     Cursor cursor;
   };
-  const unsigned capacity, depth, probe_width;
+  const unsigned self, capacity, depth, probe_width;
   const Assignment placement;
   std::unique_ptr<Sender[]> send;
   std::unique_ptr<Receiver[]> receive;
@@ -230,8 +230,9 @@ class Port {
       throw std::length_error("team exceeds its transport budget");
     return fixed_bytes(n, rows, credits);
   }
-  Port(Assignment a, unsigned rows, unsigned credits, unsigned probes, size_t spare)
-      : capacity(rows),
+  Port(Assignment a, unsigned index, unsigned rows, unsigned credits, unsigned probes, size_t spare)
+      : self(index),
+        capacity(rows),
         depth(credits),
         probe_width(probes),
         placement(a),
@@ -258,6 +259,21 @@ class Port {
     receive[source].slots = producer.send[dest].slots;
   }
   size_t workspace() const noexcept { return replies.bytes(); }
+
+  // Only an empty self lane permits direct execution. Claimed credits
+  // include partial boxes, scan continuations and undelivered replies.
+  // A stale upstream partition is just another ordinary input column.
+  unsigned direct_width(Command& cmd, Words codes) noexcept {
+    if (send[self].claimed)
+      return 0;
+    for (auto code : codes)
+      if (placement.owner(code) != self)
+        return 0;
+    if (current && current != &cmd)
+      seal();
+    return probe_width;
+  }
+
   // Up to B unassigned rows can fill a partial and start at most one
   // further box per lane. Only this producer can consume that credit.
   // When the guarantee would stall, route to actual destinations only.

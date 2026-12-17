@@ -130,7 +130,7 @@ void backlog() {
   T t({.seed = 495, .workers = 2, .box_capacity = 256, .credits = 2});
   unsigned done = 0;
   unsigned key = 88;
-  while (!ht::detail::Assignment{2, 2}.owner(ht::detail::Permutation(495)(key)))
+  while (!t.routing()(key))
     ++key;
   std::vector<unsigned> keys(256 * 110 + 31, key);
   auto h = t.prepare([&](ht::completion c) noexcept {

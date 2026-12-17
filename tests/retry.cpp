@@ -215,18 +215,21 @@ void partial_handoff() {
   CHECK(t.size() == n && t.settled() && seen == n);
 }
 
-void failed_packet(bool report, unsigned width) {
-  ht::table<unsigned, unsigned> t(
-      {.seed = 7, .probe_width = width, .workers = 2, .box_capacity = 8, .credits = 2});
+void failed_packet(bool report, unsigned width, bool local = false) {
+  ht::table<unsigned, unsigned> t({.seed = 7,
+                                   .probe_width = width,
+                                   .workers = 2,
+                                   .box_capacity = local ? 3u : 8u,
+                                   .credits = 2});
   auto drain = [&] {
     while (t.pending()) {
       t.progress(1);
       t.progress(0);
     }
   };
-  Assignment place{2, 2};
+  auto route = t.routing();
   unsigned key = 0;
-  while (place.owner(Permutation(7)(key)) != 1)
+  while (route(key) != (local ? 0u : 1u))
     ++key;
   auto seed = t.prepare([](ht::completion c) noexcept { CHECK(c); });
   seed.bind(ht::op::set)(key, 1);
@@ -240,6 +243,7 @@ void failed_packet(bool report, unsigned width) {
     value = ++calls == 1 ? 2 : ~0u;
   };
   unsigned repeated[] = {key, key, key};
+  fail_array = true;
   if (report)
     edit.bind(ht::op::modify, change, [](auto r) { CHECK(!r.index && r.value == 1); })(repeated);
   else
@@ -247,7 +251,7 @@ void failed_packet(bool report, unsigned width) {
   // Another packet must see exactly the committed prefix.
   edit.bind(ht::op::get, [](auto r) { CHECK(r.found && r.index == 3 && r.value == 2); })(key);
   edit.close();
-  fail_array = true;
+  CHECK(fail_array != local);
   drain();
   CHECK(!fail_array && end.execution_error && !end.callback_error && calls == 2);
   CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == (report ? 2u : 1u));
@@ -281,6 +285,7 @@ int main() {
   automatic_failure();
   partial_handoff();
   for (bool report : {true, false}) {
+    failed_packet(report, 3, true);
     failed_packet(report, 8);
     failed_packet(report, 1);  // The failing row starts a later execution turn.
   }

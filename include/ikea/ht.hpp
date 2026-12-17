@@ -6,12 +6,14 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 #include "ht/detail/binding.hpp"
 #include "ht/detail/layout.hpp"
 #include "ht/detail/session.hpp"
+#include "ht/detail/store.hpp"
 #include "ht/detail/team.hpp"
 #include "ht/detail/word.hpp"
 #include "ht/detail/worker.hpp"
@@ -20,6 +22,29 @@
 namespace ikea::ht {
 template <detail::Payload Key, detail::ValueType Value>
 class table;
+
+/// A copy of a mutable team's routing rule. It owns no storage and
+/// can be shared across threads or kept after the table is gone.
+/// Use it to place upstream work. Every handle still accepts any key.
+template <detail::Payload Key>
+class routing {
+  template <detail::Payload K, detail::ValueType V>
+  friend class table;
+  detail::Permutation mix;
+  detail::Assignment placement;
+  explicit routing(const detail::Store& s) noexcept : mix(s.mix), placement(s.placement) {}
+
+ public:
+  /// Number of destinations when the rule was captured.
+  unsigned workers() const noexcept { return placement.workers; }
+  /// Owner index in [0, workers()). Constant time, no access to the table.
+  unsigned operator()(const Key& key) const noexcept {
+    return placement.owner(mix(detail::bits(key)));
+  }
+  /// Equal rules send every key to the same worker. The comparison
+  /// includes the permutation, team size and assignment period.
+  bool operator==(const routing&) const = default;
+};
 
 /// A move-only sequence of submissions driven by one producer. Bind once
 /// and call the returned object with individual requests or spans. Requests
@@ -141,6 +166,16 @@ class table {
   unsigned workers() const noexcept { return team.count(); }
   /// True after an irreversible transition to read-only access.
   bool frozen() const noexcept { return team.store.frozen; }
+  /// Capture the current key-to-worker rule. May run alongside ordinary
+  /// worker calls. Synchronize with resize and freeze. Growth preserves
+  /// the rule. Recapture it after a change of team and discard it after
+  /// freeze, when this call throws std::logic_error. Submissions always
+  /// use the current rule, even when the producer used an older one.
+  ikea::ht::routing<Key> routing() const {
+    if (frozen())
+      throw std::logic_error("a frozen table has no mutable owners");
+    return ikea::ht::routing<Key>(team.store);
+  }
   /// At a synchronized boundary replace a drained, settled mutable team
   /// with direct readers. A busy table returns false. Worker zero retires
   /// any detached transport incrementally through progress or maintain.
