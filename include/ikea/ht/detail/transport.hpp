@@ -9,6 +9,9 @@
 #include <exception>
 #include <memory>
 #include <stdexcept>
+#ifndef __wasm__
+#include <thread>
+#endif
 
 #include "layout.hpp"
 #include "owner.hpp"
@@ -181,6 +184,18 @@ class Port {
     return false;
   }
 
+  // When drivers outnumber cores, an idle spin can keep the peer we
+  // need off the CPU for a whole time slice. Only submission waits
+  // here. Each explicit progress call still gives control back.
+  void wait_turn(Owner& owner, [[maybe_unused]] unsigned& idle) noexcept {
+    if (service(owner))
+      return;
+#ifndef __wasm__
+    if (++idle % 64 == 0)
+      std::this_thread::yield();
+#endif
+  }
+
   // Charge the credit wait and two-way service loop once per box.
   // Inlining them into the routing loop can displace the common append.
   [[gnu::noinline]] Box& claim(Sender& lane, Command& cmd, Owner* owner) noexcept {
@@ -188,8 +203,9 @@ class Port {
     if (lane.claimed == depth) {
       assert(owner);
       ++waits;
+      unsigned idle = 0;
       do {
-        service(*owner);
+        wait_turn(*owner, idle);
       } while (lane.claimed == depth);
     }
     if (++lane.claimed == depth)
@@ -297,8 +313,9 @@ class Port {
     if (current)
       seal();
     auto& s = cmd.session;
+    unsigned idle = 0;
     while (s.scanning)
-      service(owner);
+      wait_turn(owner, idle);
     s.interrupted = false;
     s.scanning = placement.workers;
     for (unsigned i = 0; i < placement.workers; ++i) {

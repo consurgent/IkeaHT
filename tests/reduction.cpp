@@ -41,13 +41,15 @@ void drive(T& t, Submit submit) {
   for (unsigned i = 1; i < t.workers(); ++i)
     others.emplace_back([&, i] {
       while (!stop.load(std::memory_order_acquire))
-        t.progress(i);
+        if (!t.progress(i))
+          std::this_thread::yield();
     });
   unsigned delivered = 0;
   submit(delivered);
   while (t.pending()) {
     unsigned before = delivered;
-    t.progress();
+    if (!t.progress())
+      std::this_thread::yield();
     CHECK(delivered - before <= ht::detail::wave_limit);
   }
   stop.store(true, std::memory_order_release);

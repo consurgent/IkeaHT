@@ -1,9 +1,13 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
+#include <atomic>
 #include <barrier>
+#include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <ikea/ht.hpp>
+#include <latch>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
@@ -18,24 +22,45 @@ thread_local unsigned here;
 
 template <class Work>
 void together(T& t, Work work) {
+  enum Stage { starting, submitting, draining, finished };
+  std::vector<std::atomic<Stage>> stages(t.workers());
   std::barrier start(t.workers());
+  std::latch done(t.workers());
   std::vector<std::thread> pool;
   pool.reserve(t.workers());
   for (unsigned i = 0; i < t.workers(); ++i)
     pool.emplace_back([&, i] {
       here = i;
-      bool done = false;
+      bool completed = false;
       auto h = t.prepare(i, [&](ht::completion c) noexcept {
-        CHECK(c && !done);
-        done = true;
+        CHECK(c && !completed);
+        completed = true;
       });
       start.arrive_and_wait();
+      stages[i] = submitting;
       work(h, i);
       h.close();
+      stages[i] = draining;
       while (t.pending())
-        t.progress(i);
-      CHECK(done);
+        if (!t.progress(i))
+          std::this_thread::yield();
+      CHECK(completed);
+      stages[i] = finished;
+      done.count_down();
     });
+  // Inspect only the drivers' own markers. stats() needs a quiescent team.
+  using namespace std::chrono_literals;
+  auto deadline = std::chrono::steady_clock::now() + 90s;
+  while (!done.try_wait()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      constexpr const char* names[] = {"starting", "submitting", "draining", "finished"};
+      std::fprintf(stderr, "progress timeout, %zu open sessions\n", t.pending());
+      for (unsigned i = 0; i < t.workers(); ++i)
+        std::fprintf(stderr, "worker %u %s\n", i, names[stages[i].load()]);
+      CHECK(false);
+    }
+    std::this_thread::sleep_for(1ms);
+  }
   for (auto& worker : pool)
     worker.join();
 }
@@ -49,6 +74,8 @@ void settle(T& t) {
 }
 
 void clients(unsigned n, unsigned rows, unsigned probes, unsigned count, unsigned reserve = 0) {
+  std::fprintf(stderr, "workers=%u box=%u probes=%u keys=%u reserve=%u\n", n, rows, probes, count,
+               reserve);
   T t({.initial_capacity = reserve,
        .seed = 3814,
        .probe_width = probes,
