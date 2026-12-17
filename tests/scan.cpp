@@ -102,6 +102,54 @@ void same_session() {
     t.progress();
 }
 
+// A producer's tail and a different handle's scan share scratch. Both
+// visitors may close their handles on the same turn. Delivery must keep
+// both callables alive until their last result.
+void interleaved(bool frozen) {
+  constexpr unsigned width = 4;
+  ht::table<unsigned> t({.seed = 99, .probe_width = width});
+  std::vector<unsigned> keys(2048);
+  std::iota(keys.begin(), keys.end(), 0);
+  auto fill = t.prepare([](auto c) noexcept { CHECK(c); });
+  fill.bind(ht::op::set)(keys);
+  fill.close();
+  while (t.pending())
+    t.progress();
+  if (frozen)
+    CHECK(t.freeze());
+
+  unsigned scans = 0, gets = 0, finishes = 0;
+  std::vector<bool> visited(keys.size());
+  auto reader = t.prepare([&](ht::completion c) noexcept {
+    CHECK(c && c.processed == 1 && c.delivered == keys.size());
+    ++finishes;
+  });
+  reader.bind(ht::op::scan, [&](auto r) {
+    if (!scans++)
+      reader.close();
+    CHECK(r.index == 0 && r.found && r.key < keys.size() && !visited[r.key]);
+    visited[r.key] = true;
+  })();
+  auto lookup = t.prepare([&](ht::completion c) noexcept {
+    CHECK(c && c.processed == width - 1 && c.delivered == width - 1);
+    ++finishes;
+  });
+  auto get = lookup.bind(ht::op::get, [&](auto r) {
+    if (!gets++)
+      lookup.close();
+    CHECK(r.index < width - 1 && r.key == keys.size() + r.index && !r.found);
+  });
+  for (unsigned i = 0; i < width - 1; ++i)
+    get(unsigned(keys.size()) + i);
+  CHECK(!gets && !scans);
+  while (t.pending()) {
+    auto before = scans + gets, done = finishes;
+    CHECK(t.progress());
+    CHECK(scans + gets - before <= 2 * width - 1 && finishes - done <= 1);
+  }
+  CHECK(scans == keys.size() && gets == width - 1 && finishes == 2);
+}
+
 // Handoff while both generations are live. The first traversal has
 // already yielded when the other producer edits one owner's records.
 // The other fragment can finish, but the scan as a whole cannot count
@@ -168,5 +216,7 @@ int main() {
   walk(94021, 256, true);
   interruption();
   same_session();
+  interleaved(false);
+  interleaved(true);
   team_interruption();
 }

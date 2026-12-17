@@ -54,8 +54,14 @@ class routing {
 /// Each bind allocates and owns its decayed callables until just before
 /// completion. Keep any referenced objects alive through completion. Copies
 /// of the binding share those callables and may outlive the closed handle.
-/// Binding or submitting after close throws std::logic_error. Only close
-/// may reenter the producer from a callback.
+/// Binding or submitting after close throws std::logic_error. A result or
+/// completion callback may close a handle on its own producer. No other
+/// call that drives that worker may reenter it.
+///
+/// Bindings return the first index assigned by a call. Spans borrow their
+/// inputs until return and leave completion to the caller. Submission may
+/// wait for a peer to supply a transport credit. Throwing result visitors
+/// are recorded in completion::callback_error and delivery continues.
 template <detail::Payload Key, detail::ValueType Value = void>
 class handle {
   friend class table<Key, Value>;
@@ -102,7 +108,8 @@ class handle {
   /// Call the binding with no arguments to visit entries in unspecified order.
   /// Each result carries the scan's index. There is no concurrent snapshot.
   /// Edits and generation changes can interrupt a traversal. Check completion
-  /// before using it. A stable table yields each key exactly once.
+  /// before using it. A stable table yields each key exactly once. A later
+  /// submission on this handle may have to advance the traversal first.
   template <class F>
   auto bind(op::scan_t, F&& f) {
     return install<op::scan_t>(detail::Silent{}, std::forward<F>(f));
@@ -215,10 +222,12 @@ class table {
     team.store.sessions.fetch_add(1, std::memory_order_relaxed);
     return handle<Key, Value>(std::move(s));
   }
-  /// Drive one owner turn, one reply and at most one completion. Return
-  /// whether this did work. Keep driving every mutable worker until
-  /// submission has ended everywhere and no sessions remain. A false return
-  /// can mean waiting for a peer. Callbacks run on this worker's driver.
+  /// On a team, serve at most one incoming wave and one reply or grouped
+  /// delivery. A local worker can run a queued tail and one scan fragment.
+  /// Both paths finish at most one closed session. Callbacks run here on
+  /// the producer's driver. Return whether this call did work. False can
+  /// mean waiting for a peer. Drive every mutable worker until all producers
+  /// have stopped submitting and pending() is zero.
   bool progress(unsigned worker = 0) { return team.progress(worker); }
   /// Assist a bounded amount of storage work on this worker. Returns
   /// whether it did work. Drive all workers to settle a table. Also retries

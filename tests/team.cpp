@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <barrier>
+#include <cstddef>
 #include <ikea/ht.hpp>
+#include <limits>
 #include <numeric>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -313,6 +316,22 @@ void local_column() {
 void budget() {
   T single({.transport_budget = 0});
   CHECK(!single.stats().transport_bytes);
+  for (unsigned n : {0u, single.max_shards() + 1}) {
+    try {
+      T t({.workers = n});
+      CHECK(false);
+    } catch (const std::invalid_argument&) {}
+    try {
+      (void)single.resize_shards(n);
+      CHECK(false);
+    } catch (const std::invalid_argument&) {}
+  }
+  if constexpr (sizeof(std::size_t) > 4) {
+    try {
+      T t({.initial_capacity = std::numeric_limits<std::size_t>::max()});
+      CHECK(false);
+    } catch (const std::length_error&) {}
+  }
   try {
     (void)single.resize_shards(2);
     CHECK(false);

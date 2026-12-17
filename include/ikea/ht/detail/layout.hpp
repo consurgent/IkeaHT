@@ -66,7 +66,12 @@ struct Layout {
       throw std::length_error("unsupported front yard size");
   }
 
+  static constexpr void check_workers(unsigned n) {
+    if (!n || n > max_regions)
+      throw std::invalid_argument("unsupported shard count");
+  }
   static constexpr Layout reserve(size_t count, unsigned workers = 1) {
+    check_workers(workers);
     constexpr Word per = expanded * target;
     Word need = std::max<Word>(workers, count / per + (count % per != 0));
     if (need > max_regions)

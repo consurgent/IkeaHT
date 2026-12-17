@@ -72,7 +72,6 @@ class Owner {
   unsigned scans = 0;
   bool stalled = false;
   Reader reader;
-  Writer writer;
   Stripes stripes;
 
   void observe() noexcept {
@@ -137,14 +136,10 @@ class Owner {
   bool can_maintain() const noexcept { return !store.frozen && !scans; }
   bool advance(unsigned groups) {
     observe();
-    bool work = false;
-    if (writer.work.first) {
-      work = true;
-      for (unsigned n = 0; n < 8 && writer.work.step(store.salt); ++n) {}
-    }
+    bool work = rehashes.step(store.salt, 8);
     if (source) {
       if (!source->retired(region))
-        source->move(region, *active, writer.work, groups);
+        source->move(region, *active, rehashes, groups);
       if (source->retired(region)) {
         region = stripes.next(region);
         if (region >= source->layout.regions) {
@@ -163,6 +158,7 @@ class Owner {
 
  public:
   Store& store;
+  Overflow::Work rehashes;
   explicit Owner(Store& s, Stripes ranges = {}) : stripes(ranges), store(s) {
     observe();
     // Only a team installed before publication owns a fresh reservation.
@@ -190,11 +186,11 @@ class Owner {
     ++version;
     if (source) {
       if constexpr (std::is_same_v<Edit, AssignmentEdit> || std::is_same_v<Edit, Erasure>)
-        writer.write<report, true>(*active, source, w, done, edit);
+        edit_wave<report, true>(rehashes, *active, source, w, done, edit);
       else
-        writer.write<report, true>(*active, source, w, done, UserEdit(edit));
+        edit_wave<report, true>(rehashes, *active, source, w, done, UserEdit(edit));
     } else
-      writer.write<report, false>(*active, nullptr, w, done, edit);
+      edit_wave<report, false>(rehashes, *active, nullptr, w, done, edit);
   }
   // Every opened cursor holds off assistance until its terminal
   // fragment. An intervening edit is legal and invalidates the cursor.
@@ -217,9 +213,8 @@ class Owner {
     --scans;
     return c.version == version ? Fragment::last : Fragment::interrupted;
   }
-  bool busy() const noexcept { return source || writer.work.first || stalled; }
+  bool busy() const noexcept { return source || rehashes.pending() || stalled; }
   bool needs_retry() const noexcept { return stalled; }
-  Overflow::Work& rehashes() noexcept { return writer.work; }
 
   // An explicit retry reports its own failure. Keep a stalled owner
   // stalled until the retry can actually run and return successfully.

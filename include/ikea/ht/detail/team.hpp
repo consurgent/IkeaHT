@@ -49,8 +49,8 @@ class Team {
         for (unsigned src = 0; src < count; ++src)
           incoming[dst].port->connect(src, *incoming[src].port, dst);
     for (auto& w : workers)
-      w.owner.rehashes().transfer([&](unsigned region) -> Overflow::Work& {
-        return incoming[next.owner(Word(region) << Layout::region_bits)].owner.rehashes();
+      w.owner.rehashes.transfer([&](unsigned region) -> Overflow::Work& {
+        return incoming[next.owner(Word(region) << Layout::region_bits)].owner.rehashes;
       });
     store.assign(next, freeze);
     if (!workers.empty() && workers.front().port)
@@ -102,8 +102,7 @@ class Team {
     return true;
   }
   bool resize(unsigned n) {
-    if (!n || n > Layout::max_regions)
-      throw std::invalid_argument("unsupported shard count");
+    Layout::check_workers(n);
     if (store.frozen || !idle() || (store.current && n > store.families()))
       return false;
     if (count() != n)

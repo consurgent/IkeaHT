@@ -219,9 +219,9 @@ class Port {
     return fixed_bytes(placement.workers, capacity, depth) + workspace();
   }
   static size_t charge(unsigned n, unsigned rows, unsigned credits, size_t budget) {
-    if (!n || !rows || rows > wave_limit || credits < 2)
-      throw std::invalid_argument(
-          "a team needs workers, 1 to 256 rows per box and at least two credits");
+    assert(n);
+    if (!rows || rows > wave_limit || credits < 2)
+      throw std::invalid_argument("a team needs 1 to 256 rows per box and at least two credits");
     if (n == 1)
       return 0;
     auto limit = budget / n;

@@ -107,7 +107,7 @@ void yard() {
       }
     CHECK(yard.size() == live.size());
   }
-  CHECK(work.first);
+  CHECK(work.pending());
   auto bytes = yard.bytes();
   unsigned steps = 0;
   while (work.step(salt))
@@ -115,6 +115,31 @@ void yard() {
   CHECK(steps > 1 && yard.bytes() < bytes);
   for (auto x : live)
     CHECK(yard.find(x, salt));
+}
+
+// Hand off a chain containing an unfinished rehash at either end
+// and one that ordinary inserts already finished in the middle.
+void handoff() {
+  constexpr Word salt = 45;
+  Overflow yards[3];
+  Overflow::Work original, next[2];
+  for (unsigned r = 0; r < 3; ++r)
+    for (unsigned i = 0; i < (r == 1 ? 18u : 27u); ++i)
+      yards[r].insert({i, r}, salt, original, r);
+  for (auto& yard : yards)
+    CHECK(yard.queued());
+  original.transfer([&](unsigned r) -> Overflow::Work& { return next[r / 2]; });
+  CHECK(!original.pending() && !yards[1].queued());
+  for (unsigned i = 0; i < 2; ++i) {
+    CHECK(yards[i * 2].queued() && next[i].pending());
+    CHECK(next[i].step(salt) && !next[i].pending());
+    CHECK(!yards[i * 2].queued());
+  }
+  for (unsigned r = 0; r < 3; ++r)
+    for (Word i = 0; i < yards[r].size(); ++i) {
+      auto entry = yards[r].find(i, salt);
+      CHECK(entry && entry->value == r);
+    }
 }
 
 void pages() {
@@ -138,5 +163,6 @@ int main() {
   suffix_bounds();
   population();
   yard();
+  handoff();
   pages();
 }

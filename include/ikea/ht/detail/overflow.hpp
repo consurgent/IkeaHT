@@ -113,34 +113,40 @@ class Overflow {
  public:
   // Intrusive owner worklist. Each rehash is queued at most once.
   // An insertion can finish it first. The list still unlinks it.
-  struct Work {
+  class Work {
     Overflow* first = nullptr;
+
+    // A self-link marks the tail. Only an unlinked yard has a null link.
+    Overflow& pop() noexcept {
+      auto& y = *first;
+      first = y.link == &y ? nullptr : y.link;
+      y.link = nullptr;
+      return y;
+    }
+
+   public:
+    bool pending() const noexcept { return first != nullptr; }
     void enlist(Overflow& y) noexcept {
       if (!y.link && y.previous.groups) {
         y.link = first ? first : &y;
         first = &y;
       }
     }
-    // At a drained handoff transfer just the unfinished rehashes.
-    // A linked yard may have finished during ordinary insertion.
     void transfer(auto destination) noexcept {
       while (first) {
-        auto& y = *first;
-        first = y.link == &y ? nullptr : y.link;
-        y.link = nullptr;
+        auto& y = pop();
         if (y.previous.groups)
           destination(y.region).enlist(y);
       }
     }
-    bool step(Word salt) noexcept {
+    bool step(Word salt, unsigned budget = 1) noexcept {
       if (!first)
         return false;
-      auto& y = *first;
-      if (y.previous.groups)
-        y.advance(salt);
-      if (!y.previous.groups) {
-        first = y.link == &y ? nullptr : y.link;
-        y.link = nullptr;
+      while (first && budget--) {
+        if (first->previous.groups)
+          first->advance(salt);
+        if (!first->previous.groups)
+          pop();
       }
       return true;
     }

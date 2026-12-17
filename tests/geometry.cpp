@@ -154,11 +154,11 @@ void backfill() {
     Layout layout(2, half);
     auto field = Field::pack({0, 65535});
     Generation g(layout, {field, field}, 17);
-    Writer writer;
+    Overflow::Work work;
     auto code = [&](Word i, Word fp = 0) {
       return layout.mask | ((fp | (i << Layout::fp_bits)) << layout.shift);
     };
-    auto put = [&](Word k, Word v) { g.write(g.probe(k), k, {}, v, writer.work); };
+    auto put = [&](Word k, Word v) { g.write(g.probe(k), k, {}, v, work); };
     for (unsigned i = 0; i < 449; ++i)
       put(code(i), i);
     auto outlier = code(0, 24);
@@ -174,14 +174,14 @@ void backfill() {
     for (unsigned i = 0; i < 256; ++i)
       rows.codes[i] = code(i + 32);
     unsigned done = 0;
-    writer.write<true, false>(g, nullptr, rows.view(256), done, Erasure{});
+    edit_wave<true, false>(work, g, nullptr, rows.view(256), done, Erasure{});
     CHECK(done == 256 && g.population == 186);
     for (unsigned i = 0; i < done; ++i)
       CHECK(rows.found[i] && rows.values[i] == i + 32);
     CHECK(!stale.maybe() && !stale.ctrl->vacant());
     CHECK(g.at(1).size() == 154 && g.values.outliers() == 1);
     CHECK(g.lookup(outlier).value == 65536);
-    while (writer.work.step(g.salt)) {}
+    while (work.step(g.salt)) {}
     for (unsigned i = 0; i < 449; ++i) {
       auto x = g.lookup(code(i));
       CHECK(x.found == ((8 <= i && i < 32) || i >= 288));
@@ -205,18 +205,18 @@ void ordered_edits() {
     };
     const Word a = key(3, 1), b = key(6, 2), c = key(3, 3);
     CHECK(layout.bucket(a) == layout.bucket(b) && layout.bucket(b) == layout.bucket(c));
-    Writer writer;
+    Overflow::Work work;
     auto run = [&](const auto& codes, const auto& edits, const auto& prior) {
       Scratch data;
       unsigned n = unsigned(codes.size()), calls = 0, done = 0;
       std::copy(codes.begin(), codes.end(), data.codes);
-      writer.write<true, false>(g, nullptr, data.view(n), done,
-                                [&](unsigned i, Answer before) noexcept {
-                                  CHECK(i == calls && before.value == prior[i]);
-                                  CHECK(before.found == (prior[i] != 0));
-                                  ++calls;
-                                  return Answer{edits[i], edits[i] != 0};
-                                });
+      edit_wave<true, false>(work, g, nullptr, data.view(n), done,
+                             [&](unsigned i, Answer before) noexcept {
+                               CHECK(i == calls && before.value == prior[i]);
+                               CHECK(before.found == (prior[i] != 0));
+                               ++calls;
+                               return Answer{edits[i], edits[i] != 0};
+                             });
       CHECK(calls == n && done == n);
       for (unsigned i = 0; i < n; ++i) {
         CHECK(data.values[i] == prior[i]);

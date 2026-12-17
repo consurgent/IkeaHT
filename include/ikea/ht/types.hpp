@@ -17,7 +17,7 @@ struct config {
   std::uint64_t seed = 0;
   /// Maximum probes per execution wave, 1 to 256. Submit any number of rows.
   unsigned probe_width = 256;
-  /// Mutable owners. The application drives each worker exclusively.
+  /// Mutable owners, at least one. The application drives each exclusively.
   /// One worker executes locally and allocates no transport.
   unsigned workers = 1;
   /// Requests per shared-memory box, 1 to 256, independent of probe_width.
