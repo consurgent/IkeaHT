@@ -9,7 +9,7 @@
 
 namespace ikea::ht {
 /// Source release of these headers. Use one version across the entire program.
-inline constexpr std::string_view version = "0.2.0-rc.2";
+inline constexpr std::string_view version = "0.2.0-rc.3";
 
 /// Table construction options. Defaults create one local mutable worker.
 struct config {

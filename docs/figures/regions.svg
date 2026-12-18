@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="491" viewBox="0 0 800 491" role="img" aria-labelledby="title description">
+<title id="title">Two owners through a complete growth cycle</title>
+<desc id="description">Both regions first grow from 1,024 to 1,536 buckets. At the next step each parent supplies two 1,024-bucket regions with independent back yards. Children of each parent stay with its owner.</desc>
+<style>
+text { font: 16px "DejaVu Sans",Arial,sans-serif; fill: #113343 }
+.title { font-size: 23px; font-weight: bold }
+.label { font-weight: bold }
+.note { font-size: 15px; fill: #46606c }
+.mono { font-family: "DejaVu Sans Mono",monospace }
+.teal { fill: #006858 }
+.clay { fill: #984020 }
+.mid { text-anchor: middle }
+.end { text-anchor: end }
+.rule { stroke: #c4d2d3; fill: none }
+</style>
+
+<rect width="100%" height="100%" fill="#fbfcfa"/>
+<text x="26" y="37" class="title">Growth preserves the owner of every key</text>
+<text x="26" y="69" class="note">Two workers · bar width shows front buckets · each tab marks a separate back yard</text>
+<g class="label">
+  <text x="26" y="123">2,048 buckets</text>
+  <text x="26" y="230">3,072 buckets</text>
+  <text x="26" y="337">4,096 buckets</text>
+</g>
+<g class="note">
+  <text x="26" y="149">2 × 1,024</text>
+  <text x="26" y="256">2 × 1,536</text>
+  <text x="26" y="363">4 × 1,024</text>
+</g>
+<path d="M206 87v305M346 87v305M486 87v305M626 87v305M766 87v305" class="rule" stroke-dasharray="3 4"/>
+<g fill="#c6ece3">
+  <rect x="207" y="100" width="138" height="55"/>
+  <rect x="207" y="207" width="208" height="55"/>
+  <rect x="207" y="314" width="138" height="55"/>
+  <rect x="487" y="314" width="138" height="55"/>
+</g>
+<g fill="#dae7f0">
+  <rect x="347" y="100" width="138" height="55"/>
+  <rect x="417" y="207" width="208" height="55"/>
+  <rect x="347" y="314" width="138" height="55"/>
+  <rect x="627" y="314" width="138" height="55"/>
+</g>
+<path fill="#007562" d="M207 100h138v8H207z M207 207h208v8H207z M207 314h138v8H207z M487 314h138v8H487z
+  M265 158h22v12h-22z M300 265h22v12h-22z M265 372h22v12h-22z M545 372h22v12h-22z"/>
+<path fill="#365e7d" d="M347 100h138v8H347z M417 207h208v8H417z M347 314h138v8H347z M627 314h138v8H627z
+  M405 158h22v12h-22z M510 265h22v12h-22z M405 372h22v12h-22z M685 372h22v12h-22z"/>
+<g class="mid">
+  <text x="276" y="137" class="teal label">A</text>
+  <text x="416" y="137" class="label">B</text>
+  <text x="311" y="244" class="teal label">A</text>
+  <text x="521" y="244" class="label">B</text>
+  <text x="276" y="351" class="teal label">A₀</text>
+  <text x="416" y="351" class="label">B₀</text>
+  <text x="556" y="351" class="teal label">A₁</text>
+  <text x="696" y="351" class="label">B₁</text>
+</g>
+<path d="M26 407H774" class="rule"/>
+<text x="26" y="438"><tspan class="label teal">Worker 0</tspan> keeps both children of A. <tspan class="label">Worker 1</tspan> keeps both children of B.</text>
+<text x="26" y="466" class="note">Within each region, the owner moves a few buckets at a time between waves of requests.</text>
+</svg>

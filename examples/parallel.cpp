@@ -1,51 +1,77 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
+#include <array>
 #include <cstdint>
+#include <future>
 #include <ikea/ht.hpp>
 #include <iostream>
-#include <iterator>
+#include <span>
 
 #include "drivers.hpp"
 
 namespace ht = ikea::ht;
-
-struct Event {
-  std::uint32_t id;
-  bool active;
-};
+using Id = std::uint32_t;
+using Count = std::uint64_t;
 
 int main() {
+  // Both workers can receive events for the same customer.
   constexpr unsigned workers = 2;
-  ht::table<std::uint32_t, std::uint64_t> counts({.workers = workers});
-  constexpr Event events[] = {{7, true}, {9, true}, {7, false}, {7, true}, {5, false}, {7, true}};
+  const Id events[] = {7, 9, 7, 23, 9, 7, 23, 7};
+  const auto ids = std::span(events);
+  ht::table<Id, Count> counts({.initial_capacity = ids.size(), .workers = workers});
 
-  // Each producer can submit any key, including one another producer updates.
-  auto results = example::drive(counts, [&](unsigned i, auto& h, const auto& stop) {
-    auto add = h.bind(ht::op::modify, [](auto, bool, auto& n) noexcept { ++n; });
-    for (auto j = i; j < std::size(events) && !stop; j += workers)
-      if (events[j].active)
-        add(events[j].id);
+  // Each driver submits its part and serves its peers through completion.
+  auto results = example::drive(counts, [&](unsigned i, auto& h, const auto&) {
+    auto add = h.bind(ht::op::modify, [](Id, bool, Count& n) noexcept { ++n; });
+    auto first = i * ids.size() / workers;
+    auto last = (i + 1) * ids.size() / workers;
+    add(ids.subspan(first, last - first));
   });
-  for (auto& result : results)
+  for (const auto& result : results)
     if (!result)
       return 1;
 
-  // After joining, one thread can take turns settling the owners.
+  // The drivers have joined. Finish any outstanding storage work.
   while (!counts.settled())
     for (unsigned i = 0; i < workers; ++i)
       counts.maintain(i);
-  if (!counts.freeze())
+  if (!counts.freeze(workers))
     return 1;
-  std::uint64_t total = 0;
+
+  // Tag two independent reports with the same customer counts.
+  const Id reports[workers][3] = {{23, 7, 99}, {9, 7, 23}};
+  std::array<Count, 3> answers[workers]{};
+  auto probe = [&](unsigned i) {
+    auto h = counts.prepare(i);
+    auto get = h.bind(ht::op::get, [&](auto r) { answers[i][r.index] = r.found ? r.value : 0; });
+    get(reports[i]);
+    h.close();
+    while (!h.done())
+      counts.progress(i);
+    return h.outcome();
+  };
+  auto second = std::async(std::launch::async, probe, 1);
+  auto a = probe(0);
+  auto b = second.get();
+  if (!a || !b || answers[0] != std::array<Count, 3>{2, 4, 0} ||
+      answers[1] != std::array<Count, 3>{2, 4, 2})
+    return 1;
+  std::cout << "Both reports show " << answers[0][1] << " events for customer 7\n";
+
+  // Another batch of events arrives. Return to one mutable worker.
+  while (!counts.settled())
+    counts.maintain(0);
+  if (!counts.unfreeze())
+    return 1;
   auto h = counts.prepare();
-  auto scan = h.bind(ht::op::scan, [&](auto row) { total += row.value; });
-  scan();
+  auto add = h.bind(ht::op::modify, [](Id, bool, Count& n) noexcept { ++n; });
+  Count updated = 0;
+  auto get = h.bind(ht::op::get, [&](auto r) { updated = r.value; });
+  add(7);
+  get(7);
   h.close();
   while (counts.pending())
     counts.progress();
-  auto scanned = h.outcome();
-  if (!scanned || scanned.delivered != 2 || total != 4)
-    return 1;
-  std::cout << total << " active events for " << counts.size() << " keys\n";
+  return h.outcome() && updated == 5 ? 0 : 1;
 }

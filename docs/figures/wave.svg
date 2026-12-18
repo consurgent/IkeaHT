@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="414" viewBox="0 0 800 414" role="img" aria-labelledby="title description">
+<title id="title">Overlapping independent control and slot accesses</title>
+<desc id="description">Control reads for independent keys can be in flight together. Control rules out B without exact comparison. A, C and D need verification. The picture represents useful memory requests and omits speculation and overflow.</desc>
+<style>
+text { font: 16px "DejaVu Sans",Arial,sans-serif; fill: #113343 }
+.title { font-size: 23px; font-weight: bold }
+.label { font-weight: bold }
+.note { font-size: 15px; fill: #46606c }
+.mono { font-family: "DejaVu Sans Mono",monospace }
+.teal { fill: #006858 }
+.clay { fill: #984020 }
+.mid { text-anchor: middle }
+.end { text-anchor: end }
+.rule { stroke: #c4d2d3; fill: none }
+</style>
+
+<rect width="100%" height="100%" fill="#fbfcfa"/>
+<text x="26" y="37" class="title">Independent probes share the wait</text>
+<text x="26" y="69" class="note">Four requests from a longer wave · illustrative order, no time scale</text>
+<path d="M25 92H774" class="rule"/>
+<text x="26" y="126" class="label">Key</text>
+<text x="116" y="126" class="label teal">Issue ctrl</text>
+<text x="365" y="126" class="label clay">Select slots</text>
+<text x="613" y="126" class="label">Verify</text>
+<path d="M328 107v205M579 107v205" class="rule"/>
+<g class="label mono">
+  <text x="38" y="166">A</text>
+  <text x="38" y="209">B</text>
+  <text x="38" y="252">C</text>
+  <text x="38" y="295">D</text>
+</g>
+<path stroke="#bce3d8" stroke-width="12" d="M122 160H372 M154 203H404 M186 246H436 M218 289H468"/>
+<path stroke="#f4d0b1" stroke-width="12" d="M372 160H618 M436 246H682 M468 289H714"/>
+<g fill="#007562">
+  <circle cx="122" cy="160" r="8"/><circle cx="154" cy="203" r="8"/>
+  <circle cx="186" cy="246" r="8"/><circle cx="218" cy="289" r="8"/>
+</g>
+<g fill="#ad4a21">
+  <rect x="365" y="153" width="14" height="14"/><rect x="429" y="239" width="14" height="14"/>
+  <rect x="461" y="282" width="14" height="14"/>
+</g>
+<path stroke="#113343" stroke-width="3" d="M397 196l14 14m-14 0 14-14"/>
+<text x="424" y="209" class="label">Miss</text>
+<g fill="#113343">
+  <path d="M618 151l9 9-9 9-9-9Z M682 237l9 9-9 9-9-9Z M714 280l9 9-9 9-9-9Z"/>
+</g>
+<g class="note">
+  <text x="637" y="166">Hit</text>
+  <text x="701" y="252">Hit</text>
+  <text x="733" y="295">Hit</text>
+</g>
+<path d="M26 329H774" class="rule"/>
+<text x="26" y="361">The ctrl check rules out B. The other three need their slot before a match is certain.</text>
+<text x="26" y="389" class="note">As A waits for its slot, the processor can already request slots for C and D.</text>
+</svg>

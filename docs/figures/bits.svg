@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="463" viewBox="0 0 800 463" role="img" aria-labelledby="title description">
+<title id="title">Where a key is stored</title>
+<desc id="description">For seed 42, key 0x3199fea5 becomes code 0x31435459. The bucket address gives twelve bits, a matching control lane gives fourteen and one suffix byte holds the other six. A sample match at lane 14 selects the slot at the same index.</desc>
+<style>
+text { font: 16px "DejaVu Sans",Arial,sans-serif; fill: #113343 }
+.title { font-size: 23px; font-weight: bold }
+.label { font-weight: bold }
+.note { font-size: 15px; fill: #46606c }
+.mono { font-family: "DejaVu Sans Mono",monospace }
+.teal { fill: #006858 }
+.clay { fill: #984020 }
+.mid { text-anchor: middle }
+.end { text-anchor: end }
+.rule { stroke: #c4d2d3; fill: none }
+</style>
+<defs>
+  <pattern id="occupied" patternUnits="userSpaceOnUse" x="26" width="14" height="4">
+    <rect width="12" height="4" fill="#b7cdd3"/>
+  </pattern>
+</defs>
+<rect width="100%" height="100%" fill="#fbfcfa"/>
+<text x="26" y="37" class="title">Where the 32 key bits go</text>
+<text x="775" y="35" class="end note">4 regions · 4,096 buckets · seed 42</text>
+<text x="26" y="73">Key <tspan class="label mono">0x3199fea5</tspan></text>
+<g stroke="#45646e" stroke-width="1.5" fill="none" stroke-linejoin="round">
+  <path d="M206 64H338l-6-5M338 64l-6 5 M338 74H206l6-5M206 74l6 5"/>
+</g>
+<text x="360" y="73">Mixed code <tspan class="label mono">0x31435459</tspan></text>
+<text x="775" y="73" class="note end">High bits on the left</text>
+<!-- The widths follow the six, fourteen and twelve significant bits. -->
+<rect x="26" y="98" width="138" height="46" rx="4" fill="#fae2cf"/>
+<rect x="168" y="98" width="323" height="46" rx="4" fill="#c6ece3"/>
+<rect x="495" y="98" width="279" height="46" rx="4" fill="#dae7f0"/>
+<g class="mid">
+  <text x="95" y="128" class="label mono clay">0 0 1 1 0 0</text>
+  <text x="330" y="128" class="label mono teal">0 1 0 1 0 0 0 0 1 1 0 1 0 1</text>
+  <text x="635" y="128" class="label mono">0 1 0 0 0 1 0 1 1 0 0 1</text>
+  <text x="95" y="171" class="label clay">Suffix 12</text>
+  <text x="330" y="171" class="label teal">Fingerprint 5,173</text>
+  <text x="635" y="171" class="label">Bucket 1,113</text>
+</g>
+<path d="M26 202H774" class="rule"/>
+<text x="26" y="235" class="label">Bucket 1,113</text>
+<text x="474" y="235" class="note end">32 lanes</text>
+<!-- ctrl and slots are separate arrays with matching lane numbers. -->
+<path d="M26 254H474V288H26Z M26 335H474V385H26Z" fill="url(#occupied)"/>
+<path d="M54 254h14v34H54z M82 254h14v34H82z M306 254h28v34h-28z M404 254h14v34h-14z
+         M54 335h14v50H54z M82 335h14v50H82z M306 335h28v50h-28z M404 335h14v50h-14z" fill="#fbfcfa"/>
+<path d="M222 254h14v34h-14z" fill="#007562"/>
+<path d="M222 335h14v50h-14z" fill="#ad4a21"/>
+<path d="M229 293V329l-5-7m5 7 5-7" fill="none" stroke="#113343" stroke-width="2"/>
+<text x="244" y="317" class="note">lane 14</text>
+<text x="506" y="268" class="label teal">ctrl · 64 bytes</text>
+<text x="506" y="292">Find matching fingerprints.</text>
+<text x="506" y="350" class="label clay">slots · 96 bytes here</text>
+<text x="506" y="374">Verify 12, then read the value.</text>
+<path d="M26 409H774" class="rule"/>
+<text x="26" y="440">The slot holds one suffix byte and a two-byte value. The bucket supplies 12 bits.</text>
+</svg>
