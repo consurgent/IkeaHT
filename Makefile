@@ -16,13 +16,14 @@ help:
 	  'make                   Run tests and examples (C++20 and threads)' \
 	  'make test-diagnostics  Check compiler diagnostics (Python 3)' \
 	  'make operators         Build Boost 1.90 comparisons on Linux or macOS' \
+	  'make benchmark         Add the Linux service measurements' \
 	  'make peers             Add Abseil and Folly to the single-worker driver' \
 	  'make format-check      Check formatting with clang-format-21 and ruff' \
 	  'Set BOOST to the directory containing boost/.' \
 	  'Use a fresh BUILD directory when changing compiler, target or flags.'
 
 operators: $(addprefix $(BUILD)/benchmark/,slice ownership applications)
-benchmark: operators
+benchmark: operators $(BUILD)/benchmark/service $(BUILD)/benchmark/trajectory
 check-boost:
 	@for h in concurrent_flat_map unordered_flat_map unordered_flat_set; do \
 	  test -f "$(BOOST)/boost/unordered/$$h.hpp" || { \
@@ -46,6 +47,14 @@ $(BUILD)/engine.o: bench/engine.cpp bench/engine.hpp bench/selection.hpp $(HEADE
 $(BUILD)/benchmark/ownership $(BUILD)/benchmark/applications: $(BUILD)/benchmark/%: $(BUILD)/%.o $(BUILD)/engine.o
 	@mkdir -p $(@D)
 	$(LINK) $^ $(LDLIBS) -o $@
+
+$(BUILD)/benchmark/service: bench/service.cpp $(OP_HEADERS) $(HEADERS) | check-boost
+	@mkdir -p $(@D)
+	$(MEASURE) -Iinclude -isystem "$(BOOST)" $(LDFLAGS) $< $(LDLIBS) -o $@
+
+$(BUILD)/benchmark/trajectory: bench/trajectory.cpp $(BUILD)/engine.o $(OP_HEADERS) $(HEADERS) | check-boost
+	@mkdir -p $(@D)
+	$(MEASURE) -Iinclude -isystem "$(BOOST)" $(LDFLAGS) $< $(BUILD)/engine.o $(LDLIBS) -o $@
 
 SLICE := $(BUILD)/slice-compare.o $(BUILD)/slice-input.o $(BUILD)/slice-subject.o
 SLICE_HEADERS := bench/slice/adapter.hpp bench/case.hpp bench/counters.hpp bench/engine.hpp Makefile
