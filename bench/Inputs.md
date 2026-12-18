@@ -210,7 +210,7 @@ IKEA_HT_TRAIN=build/columns/wiki.u64 build/benchmark/trajectory \
 Match `seed` and `trace` to `runs/wiki/summary.csv`. Subtract
 `baseline_rss` from `peak_rss` in each row to get bytes above the
 prepared input. That includes writing **17,897,072 output bytes**.
-The full comparison
+The [full comparison](../docs/Performance.md#counting-recorded-events)
 combines five placements per map and worker count.
 
 ### All ten columns

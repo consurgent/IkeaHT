@@ -43,11 +43,11 @@ published files in `docs/figures` or open each figure with its explanation.
 
 | Figure | Numbers | Recipes |
 |---|---|---|
-| Overview, all settings and live space | [Seven operators](results.csv) | [All seven on one machine](Reproduce.md#throughput-on-one-machine) |
-| Scaling | [Build](results.csv) | `build` |
-| Counting recorded IDs | [Ten columns](measurements/records.csv) | [`records`](Inputs.md#prepare-a-column) |
-| Peak RAM and pauses | [Memory](measurements/trajectory.csv), [maxima](measurements/pauses.csv) and [intervals](measurements/intervals.csv) | [`pauses`](Reproduce.md#growth-and-memory) |
-| Table load and resident bytes per entry | [Growth replay](measurements/trajectory.csv) | [`pauses`](Reproduce.md#growth-and-memory) |
+| [Overview](../README.md#throughput), [all settings](../docs/Performance.md#throughput-by-workload) and [live space](../docs/Performance.md#space-for-a-live-index) | [Seven operators](results.csv) | [All seven on one machine](Reproduce.md#throughput-on-one-machine) |
+| [Scaling](../docs/Performance.md#scaling-across-machines) | [Build](results.csv) | `build` |
+| [Counting recorded IDs](../docs/Performance.md#counting-recorded-events) | [Ten columns](measurements/records.csv) | [`records`](Inputs.md#prepare-a-column) |
+| [Peak RAM and pauses](../README.md#growing-from-empty) | [Memory](measurements/trajectory.csv), [maxima](measurements/pauses.csv) and [intervals](measurements/intervals.csv) | [`pauses`](Reproduce.md#growth-and-memory) |
+| [Table load and resident bytes per entry](../docs/Performance.md#load-and-resident-bytes-per-entry) | [Growth replay](measurements/trajectory.csv) | [`pauses`](Reproduce.md#growth-and-memory) |
 
 The [measurement index](measurements/README.md) connects the other
 published comparisons to their inputs and commands. The compact and

@@ -155,7 +155,7 @@ of key and value types.
 
 The main targets are x86-64 and AArch64 Linux. The following checks
 describe specific builds. Minimum compiler versions remain open.
-The performance guide
+The [performance guide](Performance.md#reading-the-measurements)
 identifies the machines and flags used for timing.
 
 | Target | Coverage |

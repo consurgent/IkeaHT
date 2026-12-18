@@ -76,7 +76,7 @@ ht::table<Id, Count> counts({.initial_capacity = ids.size(), .workers = workers}
 The event count is an upper bound. An estimate of **distinct live IDs**
 usually saves space if keys repeat often. Either way the table can grow.
 The number of writers also sets a minimum size. For a small index
-shared by many readers, building with fewer writers
+shared by many readers, [building with fewer writers](Performance.md#space-for-a-live-index)
 can save memory. The reader count is a separate choice in step 4.
 
 ### 2. Give each driver a piece of the input

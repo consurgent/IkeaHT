@@ -37,7 +37,7 @@ about 6.2 bytes per entry, before overflow and other overhead. Some
 tables need no suffix bytes. A set also omits the count.
 
 A larger table can encode more key bits in the address. The suffix
-shrinks only when enough bits disappear to save a whole byte.
+shrinks only when enough bits disappear to [save a whole byte](Performance.md#when-a-key-loses-a-byte).
 A half step adds capacity without adding a full address bit. During
 growth, up to three address bits can also overlap the fingerprint so
 that records can move without repacking them at every step.

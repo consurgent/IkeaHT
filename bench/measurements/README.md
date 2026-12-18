@@ -1,7 +1,7 @@
 # Evidence behind the performance guide
 
 [Reproduce a comparison](../Reproduce.md) · [Identify the data](../Inputs.md) ·
-[Check the clocks](../Survey.md#reading-the-evidence) · Interpret the results
+[Check the clocks](../Survey.md#reading-the-evidence) · [Interpret the results](../../docs/Performance.md)
 
 These are compact reports, in bytes and nanoseconds. Files with
 `rss` columns give increases over the same process’s prepared input.

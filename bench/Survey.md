@@ -314,7 +314,7 @@ and workload families carry more evidence than additional repeats.
 
 On mutable teams, `boxes` counts published boxes and `blocked` counts
 claims that waited for space on a lane. A wait can span many turns.
-To reproduce waits per 100 boxes in the scaling discussion,
+To reproduce waits per 100 boxes in the [scaling discussion](../docs/Performance.md#scaling-across-machines),
 filter the confirmation summary to eight workers and `strategy=ikeaht`.
 Within one treatment (such as `reserve=100` for `build`), divide the
 sum of `blocked` by the sum of `boxes` and multiply by 100. A local

@@ -226,7 +226,7 @@ python3 tools/figures.py --data build/report.csv --out build/report-figures
 
 The first line uses only the [recorded data](README.md#check-the-figures).
 The next two use the confirmations from the `build group` command above.
-The scaling plot
+The [scaling plot](../docs/Performance.md#scaling-across-machines)
 needs only `build`.
 For multiple machines, pass
 `'machine A'=path/to/runs 'machine B'=other/runs` to `results.py` using

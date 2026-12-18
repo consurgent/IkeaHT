@@ -1,6 +1,6 @@
 # Checking the limits of a comparison
 
-Performance guide · [Measurement index](README.md) · [Run the survey](../Reproduce.md)
+[Performance guide](../../docs/Performance.md) · [Measurement index](README.md) · [Run the survey](../Reproduce.md)
 
 The [seven jobs](../Inputs.md#seven-operators) give a fixed point of
 comparison. These checks change one of the conditions an application
