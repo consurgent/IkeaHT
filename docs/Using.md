@@ -251,7 +251,7 @@ Close, finish and check the outcome before swapping layers. A wide
 frontier provides independent work. A chain where each lookup produces
 the only next key has little opportunity for overlap.
 
-The graph benchmark puts the
+The [graph benchmark](../bench/Inputs.md#seven-operators) puts the
 table to a different use. It looks up each external vertex ID in a
 frozen map to find its adjacency row. A separate bitmap tracks visits.
 

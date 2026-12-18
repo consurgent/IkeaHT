@@ -57,7 +57,7 @@ commands. The thread check uses a shared Clang runtime so the test
 allocator and sanitizer can coexist. Check that the selected compiler
 has that runtime installed.
 
-The survey has its own checks. `make test-survey`
+The [survey](../bench/README.md) has its own checks. `make test-survey`
 exercises the workload generator and analysis. `make test-benchmark`
 also runs all eleven jobs through real linked drivers with their answer
 checks, including native Boost calls. These two targets need the

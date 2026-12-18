@@ -3,7 +3,7 @@
 IkeaHT 0.2.0-rc.3 is a header-only C++20 library. The smallest
 distribution contains the include tree, [LICENSE](../LICENSE) and
 [NOTICE](../NOTICE). The full distribution adds the [examples](Using.md),
-[tests](../tests/README.md) and performance survey.
+[tests](../tests/README.md) and [performance survey](../bench/README.md).
 The library itself needs a little-endian target, a C++ runtime with
 exceptions and any threads the application uses. It has no Boost
 dependency.
@@ -100,9 +100,9 @@ make -j4 CXX=g++ TARGET=-march=x86-64 BUILD=build/baseline \
 python3 tools/evaluate.py quick --binary build/baseline/benchmark
 ```
 
-One short comparison can
-fetch the pinned headers. Reproduction recipes
-run the measured workloads. The single-worker driver
+[One short comparison](../bench/README.md#one-short-comparison) can
+fetch the pinned headers. [Reproduction recipes](../bench/Reproduce.md)
+run the measured workloads. The [single-worker driver](../bench/Slice.md#run-the-driver-directly)
 also builds standalone through CMake on Windows.
 
 ## What does a linked client cost?

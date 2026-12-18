@@ -23,7 +23,7 @@ help:
 	  'make test-benchmark    Run all jobs with answer and accounting checks' \
 	  'make format-check      Check formatting with clang-format-21 and ruff' \
 	  'make dist              Package source and vendored headers, check local links' \
-	  'Set BOOST to the directory containing boost/.' \
+	  'Set BOOST to the directory containing boost/. See bench/README.md.' \
 	  'Use a fresh BUILD directory when changing compiler, target or flags.'
 
 dist:
@@ -37,7 +37,7 @@ test-benchmark: benchmark
 check-boost:
 	@for h in concurrent_flat_map unordered_flat_map unordered_flat_set; do \
 	  test -f "$(BOOST)/boost/unordered/$$h.hpp" || { \
-	    echo "Set BOOST to the Boost include directory (missing $(BOOST)/boost/unordered/$$h.hpp)." >&2; exit 1; }; \
+	    echo "Set BOOST to the Boost include directory (missing $(BOOST)/boost/unordered/$$h.hpp). See bench/README.md." >&2; exit 1; }; \
 	done
 
 COMPILE = $(CXX) $(CPPFLAGS) $(CXXSTD) $(CXXFLAGS) $(WARN) $(TARGET)
