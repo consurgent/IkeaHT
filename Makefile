@@ -8,7 +8,7 @@ BOOST ?= $(if $(wildcard build/boost_1_90_0/boost/version.hpp),build/boost_1_90_
 CXXSTD := -std=c++20 -pthread
 WARN := -Wall -Wextra -Wpedantic
 TARGET ?= -march=native
-.PHONY: all help operators benchmark peers test-benchmark check-boost
+.PHONY: all help operators benchmark peers test-benchmark check-boost dist
 .PHONY: test examples format-check test-survey test-diagnostics
 all: test examples
 
@@ -22,8 +22,12 @@ help:
 	  'make peers             Add Abseil and Folly to the single-worker driver' \
 	  'make test-benchmark    Run all jobs with answer and accounting checks' \
 	  'make format-check      Check formatting with clang-format-21 and ruff' \
+	  'make dist              Package source and vendored headers, check local links' \
 	  'Set BOOST to the directory containing boost/.' \
 	  'Use a fresh BUILD directory when changing compiler, target or flags.'
+
+dist:
+	python3 tools/package.py "$(BUILD)/dist"
 
 operators: $(addprefix $(BUILD)/benchmark/,slice ownership applications)
 benchmark: operators $(BUILD)/benchmark/service $(BUILD)/benchmark/trajectory

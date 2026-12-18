@@ -1,0 +1,82 @@
+# Copyright 2026 Ashton Six
+# SPDX-License-Identifier: Apache-2.0
+name: Check IkeaHT
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  consumers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 3 --config Release
+      - run: ctest --test-dir build -C Release --output-on-failure
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [address, thread]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Run tests and examples with Clang
+        env:
+          CXX: clang++-18
+          RUNTIME: ${{ matrix.runtime }}
+        run: |
+          export CXXFLAGS="-O1 -gline-tables-only -fno-omit-frame-pointer"
+          if [[ $RUNTIME = address ]]; then
+            CXXFLAGS+=" -fsanitize=address,undefined -fno-sanitize-recover=all"
+          else
+            CXXFLAGS+=" -fsanitize=thread -shared-libsan"
+            export LDFLAGS="-Wl,-rpath,$($CXX --print-resource-dir)/lib/linux"
+          fi
+          make -j3 test examples
+
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test the committed source archive
+        run: |
+          make dist
+          cd build/dist
+          sha256sum -c *.sha256
+          mkdir source vendor
+          vendor_archive=( *-headers.tar.gz )
+          tar xzf "$vendor_archive" -C vendor --strip-components=1
+          tar xzf "${vendor_archive%-headers.tar.gz}.tar.gz" -C source --strip-components=1
+          g++-13 -std=c++20 -pthread -O3 -DNDEBUG -Ivendor/include source/examples/count.cpp -o count
+          ./count
+          cd source
+          make -j3 CXX=g++-13 test examples test-diagnostics test-survey
+      - name: Check the public benchmark against Boost 1.90.0
+        working-directory: build/dist/source
+        run: |
+          curl -fsSL --retry 3 -o boost.tar.bz2 https://archives.boost.io/release/1.90.0/source/boost_1_90_0.tar.bz2
+          echo '49551aff3b22cbc5c5a9ed3dbc92f0e23ea50a0f7325b0d198b705e8ee3fc305  boost.tar.bz2' | sha256sum -c -
+          tar xjf boost.tar.bz2 boost_1_90_0/boost
+          make -j2 CXX=g++-13 BOOST="$PWD/boost_1_90_0" test-benchmark

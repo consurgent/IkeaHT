@@ -8,7 +8,7 @@ before the last lookup finishes. IkeaHT overlaps these memory accesses.
 It [stores part of each key](docs/Architecture.md#paying-for-a-key-once)
 in its location and fingerprint, so more of the index fits in cache.
 
-[Walkthrough](docs/Using.md) · [Reference](docs/Reference.md) · [Architecture](docs/Architecture.md)
+[Walkthrough](docs/Using.md) · [Reference](docs/Reference.md) · [Architecture](docs/Architecture.md) · [Integration](docs/Integration.md)
 
 ## Count an event stream
 
