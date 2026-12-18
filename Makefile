@@ -8,13 +8,14 @@ CXXSTD := -std=c++20 -pthread
 WARN := -Wall -Wextra -Wpedantic
 TARGET ?= -march=native
 .PHONY: all help operators benchmark peers test-benchmark check-boost
-.PHONY: test examples format-check test-diagnostics
+.PHONY: test examples format-check test-survey test-diagnostics
 all: test examples
 
 help:
 	@printf '%s\n' \
 	  'make                   Run tests and examples (C++20 and threads)' \
 	  'make test-diagnostics  Check compiler diagnostics (Python 3)' \
+	  'make test-survey       Check traces and reporting (Python 3.11+)' \
 	  'make operators         Build Boost 1.90 comparisons on Linux or macOS' \
 	  'make benchmark         Add the Linux service measurements' \
 	  'make peers             Add Abseil and Folly to the single-worker driver' \
@@ -91,6 +92,10 @@ TESTS := $(patsubst tests/%.cpp,$(BUILD)/test-%,$(wildcard tests/*.cpp))
 TESTS += $(BUILD)/consumer-forward $(BUILD)/consumer-reverse
 test-diagnostics:
 	python3 tests/diagnostics.py --cxx "$(CXX)"
+
+test-survey: $(BUILD)/check-trace
+	$<
+	python3 -m unittest discover -s tools
 
 $(BUILD)/check-trace: bench/check_trace.cpp bench/grams.hpp tests/check.hpp bench/case.hpp bench/trace.hpp bench/selection.hpp bench/counters.hpp bench/engine.hpp bench/slice/input.cpp bench/slice/adapter.hpp Makefile
 	@mkdir -p $(@D)
