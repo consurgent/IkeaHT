@@ -1,6 +1,7 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
+#include <bit>
 #include <ikea/ht/detail/store.hpp>
 #include <random>
 #include <vector>
@@ -88,6 +89,19 @@ void yard() {
   Overflow::Work work;
   Word salt = 83;
   std::vector<Word> live;
+  auto check_lanes = [&] {
+    size_t rows = 0;
+    for (size_t j = 0; j < yard.group_count(); ++j) {
+      auto bits = yard.occupied(j);
+      CHECK(bits < (1u << 15));
+      for (; bits; bits &= bits - 1) {
+        auto e = yard.entry(j, std::countr_zero(bits));
+        CHECK(yard.find(e->code, salt).record == e.record);
+        ++rows;
+      }
+    }
+    CHECK(rows == live.size());
+  };
   for (Word i = 0; i < 1760; ++i) {
     yard.insert({i, i + 7}, salt, work);
     live.push_back(i);
@@ -100,11 +114,13 @@ void yard() {
     }
     if (i % 113 == 6)
       work.step(salt);
-    if (i % 32 == 0)
+    if (i % 32 == 0) {
+      check_lanes();
       for (auto x : live) {
         auto e = yard.find(x, salt);
         CHECK(e && e->value == x + 7);
       }
+    }
     CHECK(yard.size() == live.size());
   }
   CHECK(work.pending());
@@ -113,6 +129,7 @@ void yard() {
   while (work.step(salt))
     ++steps;
   CHECK(steps > 1 && yard.bytes() < bytes);
+  check_lanes();
   for (auto x : live)
     CHECK(yard.find(x, salt));
 }

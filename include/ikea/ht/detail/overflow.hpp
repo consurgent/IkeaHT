@@ -10,6 +10,10 @@
 #include <utility>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
 #endif
 
 #include "layout.hpp"
@@ -22,10 +26,22 @@ namespace ikea::ht::detail {
 class Overflow {
   struct BackCtrl {
     uint8_t tags[15], continued;
+    // Load the group as a whole. The continuation byte can equal
+    // any tag, including zero, but never names a slot.
     unsigned equal(uint8_t tag) const {
 #if defined(__SSE2__) || defined(_M_X64)
       auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(this));
       return unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_set1_epi8(char(tag))))) & 0x7fff;
+#elif defined(__ARM_NEON)
+      auto x = vld1q_u8(reinterpret_cast<const uint8_t*>(this));
+      auto bits = vcreate_u8(0x8040201008040201ull);
+      auto matches = vandq_u8(vceqq_u8(x, vdupq_n_u8(tag)), vcombine_u8(bits, bits));
+      auto pairs = vpadd_u8(vget_low_u8(matches), vget_high_u8(matches));
+      auto fours = vpadd_u8(pairs, pairs);
+      return vget_lane_u16(vreinterpret_u16_u8(vpadd_u8(fours, fours)), 0) & 0x7fff;
+#elif defined(__wasm_simd128__)
+      auto x = wasm_v128_load(this);
+      return wasm_i8x16_bitmask(wasm_i8x16_eq(x, wasm_i8x16_splat(tag))) & 0x7fff;
 #else
       unsigned result = 0;
       for (unsigned i = 0; i < 15; ++i)

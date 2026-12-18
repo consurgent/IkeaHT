@@ -20,8 +20,7 @@ struct alignas(64) Ctrl {
   static constexpr uint16_t live = 1u << Layout::fp_bits, summary = 1u << 15;
   uint16_t lanes[Layout::lanes];
 
-  template <uint16_t mask>
-  unsigned equal(uint16_t value) const {
+  unsigned equal(uint16_t mask, uint16_t value) const {
 #if defined(__AVX512BW__)
     auto x = _mm512_load_si512(lanes);
     return _mm512_cmpeq_epi16_mask(_mm512_and_si512(x, _mm512_set1_epi16(mask)),
@@ -83,11 +82,11 @@ struct alignas(64) Ctrl {
 #endif
   }
   static constexpr unsigned fp(Word q) { return unsigned(q) & (live - 1); }
-  unsigned matches(Word q) const { return equal<summary - 1>(live | fp(q)); }
+  unsigned matches(Word q) const { return equal(summary - 1, live | fp(q)); }
   bool matches(unsigned lane, Word q) const {
     return (lanes[lane] & (summary - 1)) == (live | fp(q));
   }
-  unsigned vacant() const { return equal<live>(0); }
+  unsigned vacant() const { return equal(live, 0); }
   bool occupied(unsigned lane) const { return lanes[lane] & live; }
 
   // Speculate on the first match, else the first vacancy. A full

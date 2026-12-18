@@ -4,7 +4,7 @@
 
 #include <bit>
 #include <cstring>  // IWYU pragma: keep  (scalar lane copies)
-#if defined(__BMI2__) || defined(__AVX512BW__)
+#if defined(__BMI2__)
 #include <immintrin.h>
 #endif
 
@@ -16,27 +16,13 @@ namespace ikea::ht::detail {
 // With f = 3q + r and f < 2^14, (21845*f + 5461) mod 2^16 is
 // 21845*r + (5461-q). Bits 14 and 15 therefore separate the residues.
 inline unsigned thirds(const Ctrl& in, unsigned threshold) noexcept {
-#if defined(__AVX512BW__)
-  auto f = _mm512_and_si512(_mm512_load_si512(in.lanes), _mm512_set1_epi16(Ctrl::live - 1));
-  auto x =
-      _mm512_add_epi16(_mm512_mullo_epi16(f, _mm512_set1_epi16(21845)), _mm512_set1_epi16(5461));
-  return _mm512_cmpge_epu16_mask(x, _mm512_set1_epi16(short(threshold << 14)));
-#else
-  unsigned result = 0;
-  for (unsigned i = 0; i < 32; ++i)
-    result |= unsigned(Ctrl::fp(in.lanes[i]) % 3 >= threshold) << i;
-  return result;
-#endif
+  Ctrl residues;
+  for (unsigned i = 0; i < Layout::lanes; ++i)
+    residues.lanes[i] = uint16_t(21845 * Ctrl::fp(in.lanes[i]) + 5461);
+  return ~residues.equal(threshold == 1 ? 0xc000 : 0x8000, 0);
 }
 inline unsigned fp_bit(const Ctrl& in, unsigned bit) noexcept {
-#if defined(__AVX512BW__)
-  return _mm512_test_epi16_mask(_mm512_load_si512(in.lanes), _mm512_set1_epi16(1 << bit));
-#else
-  unsigned result = 0;
-  for (unsigned i = 0; i < 32; ++i)
-    result |= ((in.lanes[i] >> bit) & 1u) << i;
-  return result;
-#endif
+  return ~in.equal(uint16_t(1u << bit), 0);
 }
 
 // Fill the contiguous tail only. Earlier moves and intervening edits
@@ -83,7 +69,21 @@ inline unsigned append_packed(Ctrl& in, const byte* input, unsigned bits, Ctrl& 
 #else
   for (auto m = bits; m; m &= m - 1) {
     unsigned i = std::countr_zero(m);
-    std::memcpy(output, input + i * stride, stride);
+    // A packed slot fits in 13 bytes. Copy its ends with two fixed
+    // widths, allowing overlap within the slot and no access outside.
+    const byte* slot = input + i * stride;
+    auto ends = [&](unsigned n) {
+      std::memcpy(output, slot, n);
+      std::memcpy(output + stride - n, slot + stride - n, n);
+    };
+    if (stride >= 8)
+      ends(8);
+    else if (stride >= 4)
+      ends(4);
+    else if (stride >= 2)
+      ends(2);
+    else if (stride)
+      *output = *slot;
     output += stride;
     out.publish(start++, in.lanes[i]);
     in.erase(i);
