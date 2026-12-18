@@ -93,15 +93,17 @@ void registration_failure() {
   }
 }
 
-void interrupted_bucket() {
+void interrupted_bucket(bool split) {
   Store store({.seed = 35}, true);
-  Layout layout(1, false);
+  Layout layout(1, split);
   auto k = Field::pack({0, 128});
   auto src = std::make_unique<Generation>(layout, Packing(k, Field::pack({0, 500})), store.salt);
   Overflow::Work work;
   Scratch rows;
   for (unsigned i = 0; i < 40; ++i) {
-    Word code = Word(i) << 24;
+    // Both placements use the first source bucket. In the split case
+    // its first live lane goes to the first bucket of the upper child.
+    Word code = (Word(i) << 24) | (split ? Layout::regular : 0);
     rows.codes[i] = code;
     src->write(src->probe(code), code, {}, i ? i + 300 : 1, work);
   }
@@ -119,7 +121,7 @@ void interrupted_bucket() {
     failed = true;
   }
   CHECK(failed && !fail_array && dest->population == 1 && dest->source->population == 39);
-  CHECK(store.size() == 40 && dest->source->range(0).open);
+  CHECK(store.size() == 40 && dest->source->range(0).open && !dest->source->range(0).prefix);
   owner.read(rows.view(40));
   for (unsigned i = 0; i < 40; ++i)
     CHECK(rows.found[i] && rows.values[i] == (i ? 300 + i : 1));
@@ -141,19 +143,23 @@ void interrupted_bucket() {
   CHECK(failed && done == 1 && calls == 2);
   owner.read(rows.view(40));
   CHECK(rows.values[0] == 2 && rows.values[1] == 301);
+  // Keep the first committed value across retry in one case and erase it
+  // in the other. The destination is no longer empty despite prefix zero.
+  auto keep = [split](unsigned i) { return i % 9 != 0 || (split && i == 0); };
   auto change = [&](unsigned i, Answer a) noexcept {
     ++calls;
     CHECK(a.found);
-    return Answer{a.value + 100, i % 9 != 0};
+    return Answer{a.value + 100, keep(i)};
   };
   owner.write<true>(rows.view(40), false, done, change);
-  CHECK(done == 40 && calls == 42 && store.size() == 35);
+  unsigned live = split ? 36 : 35;
+  CHECK(done == 40 && calls == 42 && store.size() == live);
   while (owner.maintain()) {}
-  CHECK(!dest->source && dest->population == 35);
+  CHECK(!dest->source && dest->population == live);
   owner.read(rows.view(40));
   for (unsigned i = 0; i < 40; ++i) {
-    CHECK(bool(rows.found[i]) == (i % 9 != 0));
-    CHECK(rows.values[i] == (i % 9 ? 400 + i : 0));
+    CHECK(bool(rows.found[i]) == keep(i));
+    CHECK(rows.values[i] == (keep(i) ? (i ? 400 + i : 102) : 0));
   }
   CHECK(dest->values.outliers() == 35);
 }
@@ -351,7 +357,8 @@ void optional_reconstruction() {
 
 int main() {
   registration_failure();
-  interrupted_bucket();
+  interrupted_bucket(false);
+  interrupted_bucket(true);
   automatic_failure();
   partial_handoff();
   for (bool report : {true, false}) {

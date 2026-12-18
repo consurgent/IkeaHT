@@ -103,7 +103,7 @@ class Owner {
 
   // A probe of virgin ctrl can fault once for the zero page and again
   // to make it writable. Cover the initial stripe in short contiguous
-  // runs. Growth must commit pages only as old storage is released.
+  // runs. During growth, each source commits its children as it starts.
   void prepare_reservation() noexcept {
     auto n = std::min(cold_regions, 4u);
     if (active->prepare_ctrl(stripes.last - cold_regions, n))

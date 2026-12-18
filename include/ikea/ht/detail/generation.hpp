@@ -302,6 +302,21 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
   auto& r = ranges[i];
   const unsigned n = layout.buckets;
   const unsigned first = i * n;
+#if defined(__linux__)
+  // A read of untouched ctrl can map Linux's shared zero page. The first
+  // store then has to invalidate it on other cores. Write first instead.
+  // Only this source range feeds these children. Until its first bucket
+  // opens, all edits still go to the source. A failed transfer can leave
+  // a live destination lane with prefix zero and the first bucket open.
+  if (!r.prefix && !r.open) {
+    for (unsigned child = i; child < dst.layout.regions; child += layout.regions) {
+      auto* begin = dst.ctrl.data() + size_t(child) * dst.layout.buckets;
+      // The stride is a hint. Larger pages get a few redundant stores.
+      for (unsigned j = 0; j < dst.layout.buckets; j += 4096 / sizeof(Ctrl))
+        begin[j].lanes[0] = 0;
+    }
+  }
+#endif
   Change removed{*this}, added{dst};
   auto transfer = [&](Record x) {
     dst.write(dst.probe(x.code), x.code, {}, x.value, work);
