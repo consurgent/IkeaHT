@@ -124,4 +124,16 @@ struct alignas(64) Ctrl {
   void erase(unsigned i) { lanes[i] &= summary; }
 };
 static_assert(sizeof(Ctrl) == 64);
+
+// Keep the first n occupied lanes when a scan fragment or a new
+// destination has room for only part of the bucket.
+inline unsigned first_lanes(unsigned mask, unsigned n) noexcept {
+#if defined(__BMI2__)
+  return _pdep_u32(unsigned(ones(n)), mask);
+#else
+  for (auto k = unsigned(std::popcount(mask)); k > n; --k)
+    mask ^= std::bit_floor(mask);
+  return mask;
+#endif
+}
 }  // namespace ikea::ht::detail

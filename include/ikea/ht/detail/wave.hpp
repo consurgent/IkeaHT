@@ -9,8 +9,15 @@ constexpr unsigned wave_limit = 256;
 
 // Box columns and private columns present the same view to an executor.
 // On return the operand column holds any requested answers. A scan
-// fills all three columns from scratch.
+// supplies both columns and every row is present. Wide x86 targets can
+// invert a column of codes on the owner. Narrower targets do better
+// reconstructing each key during delivery.
 struct Wave {
+#if defined(__AVX2__)
+  static constexpr bool scan_keys = true;
+#else
+  static constexpr bool scan_keys = false;
+#endif
   Word* codes;
   Word* values;
   uint8_t* found;
@@ -18,10 +25,6 @@ struct Wave {
   void answer(unsigned i, Answer a) const {
     values[i] = a.value;
     found[i] = a.found;
-  }
-  void append(Record r) {
-    codes[size] = r.code;
-    answer(size++, {r.value, true});
   }
 };
 

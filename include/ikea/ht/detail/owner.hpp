@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "../types.hpp"
+#include "control.hpp"
 #include "execute.hpp"
 #include "generation.hpp"
 #include "layout.hpp"
@@ -46,12 +47,22 @@ struct Cursor {
       unsigned bucket = region * buckets + unsigned(group);
       unsigned mask = front ? g.occupied(bucket) : back.occupied(group - buckets);
       mask &= ~0u << lane;
-      for (; mask; mask &= mask - 1) {
-        lane = unsigned(std::countr_zero(mask));
-        if (out.size == limit)
-          return false;
-        out.append(front ? g.decode(region, bucket, lane)
-                         : *back.entry(group - buckets, lane).record);
+      unsigned count = std::popcount(mask);
+      unsigned take = std::min(count, limit - out.size);
+      auto used = take < count ? first_lanes(mask, take) : mask;
+      if (used && front) {
+        g.decoder(region, bucket).unpack(used, out.codes + out.size, out.values + out.size);
+        out.size += take;
+      } else {
+        for (auto bits = used; bits; bits &= bits - 1) {
+          auto row = back.entry(group - buckets, std::countr_zero(bits));
+          out.codes[out.size] = row->code;
+          out.values[out.size++] = row->value;
+        }
+      }
+      if (used != mask) {
+        lane = std::countr_zero(mask ^ used);
+        return false;
       }
       lane = 0;
       if (++group == buckets + back.group_count()) {
@@ -211,7 +222,15 @@ class Owner {
   Fragment traverse(Cursor& c, Wave& out) noexcept {
     auto limit = std::exchange(out.size, 0u);
     if (c.version == version && active) {
-      if (!c.read(c.second ? *source : *active, c.whole ? Stripes{} : stripes, out, limit))
+      bool complete =
+          c.read(c.second ? *source : *active, c.whole ? Stripes{} : stripes, out, limit);
+      if constexpr (Wave::scan_keys) {
+        const auto mix = store.mix;
+        auto* codes = out.codes;
+        for (unsigned i = 0; i < out.size; ++i)
+          codes[i] = mix.key(codes[i]);
+      }
+      if (!complete)
         return Fragment::more;
       if (!c.second && source) {
         c = {version};

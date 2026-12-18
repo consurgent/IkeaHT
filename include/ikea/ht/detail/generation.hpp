@@ -16,6 +16,7 @@
 #include "packing.hpp"
 #include "pages.hpp"
 #include "transfer.hpp"
+#include "unpack.hpp"
 #include "word.hpp"
 
 namespace ikea::ht::detail {
@@ -199,10 +200,8 @@ class Generation {
   void move(unsigned i, Generation& dst, Overflow::Work& work, unsigned budget);
 
   unsigned occupied(unsigned bucket) const { return ~ctrl[bucket].vacant(); }
-  Record decode(unsigned region, unsigned bucket, unsigned lane) const {
-    auto fp = Ctrl::fp(ctrl[bucket].lanes[lane]);
-    auto* slot = address(region, bucket) + lane * packing.stride;
-    return {layout.code(bucket, fp, packing.suffix(slot)), packing.read(slot)};
+  Decoder decoder(unsigned region, unsigned bucket) const {
+    return {ctrl[bucket], address(region, bucket), packing, layout.origin(bucket)};
   }
 
   Probe probe(Word code) const {
@@ -319,9 +318,10 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
       removed.net -= moved;
       added.net += moved;
     }
+    auto rows = decoder(i, b);
     for (unsigned m = occupied(b); m; m &= m - 1) {
       auto lane = std::countr_zero(m);
-      transfer(decode(i, b, lane));
+      transfer(rows.at(lane));
       ctrl[b].erase(lane);
     }
     ++r.prefix;

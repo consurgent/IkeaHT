@@ -7,9 +7,12 @@
 #include <cstring>
 #include <ikea/ht/detail/control.hpp>
 #include <ikea/ht/detail/layout.hpp>
+#include <ikea/ht/detail/packing.hpp>
 #include <ikea/ht/detail/transfer.hpp>
+#include <ikea/ht/detail/unpack.hpp>
 #include <ikea/ht/detail/word.hpp>
 #include <random>
+#include <vector>
 
 #include "check.hpp"
 
@@ -67,6 +70,47 @@ void packed() {
     }
 }
 
+// Decode at the end of a region with exactly one guard line. Exercise
+// partial output on either side of every vector boundary and holes left
+// by erasures, including a zero-byte set and the widest map.
+void unpack() {
+  std::mt19937_64 random(831);
+  auto field = [&](unsigned n) {
+    auto mask = ones(8 * n);
+    return Field{random() & ~mask, mask, n};
+  };
+  for (unsigned k = 0; k <= 5; ++k)
+    for (unsigned v = 0; v <= 8; ++v) {
+      Packing fmt(field(k), field(v));
+      std::vector<byte> slots(1 + 32 * fmt.stride + 64);
+      for (auto& x : slots)
+        x = byte(random());
+      Ctrl ctrl;
+      for (auto& x : ctrl.lanes)
+        x = uint16_t(random()) | Ctrl::live;
+      for (unsigned pass = 0; pass < 48; ++pass) {
+        Layout g(1u << (random() % 15), pass % 4 != 0);
+        Decoder rows{ctrl, slots.data() + 1, fmt, g.origin(300 + pass % 3)};
+        unsigned mask = pass < 8 ? ~0u : unsigned(random());
+        unsigned n = unsigned(std::popcount(mask));
+        for (unsigned take = 0; take <= n; ++take) {
+          std::array<Word, 33> keys{}, values{};
+          keys[take] = values[take] = 123;
+          auto selected = first_lanes(mask, take);
+          rows.unpack(selected, keys.data(), values.data());
+          unsigned remaining = mask;
+          for (unsigned i = 0; i < take; ++i) {
+            auto row = rows.at(std::countr_zero(remaining));
+            CHECK(keys[i] == row.code && values[i] == row.value);
+            remaining &= remaining - 1;
+          }
+          CHECK(selected == (mask ^ remaining));
+          CHECK(keys[take] == 123 && values[take] == 123);
+        }
+      }
+    }
+}
+
 void layout() {
   for (unsigned low = 0; low < 8; ++low) {
     Ctrl c{};
@@ -84,7 +128,7 @@ void layout() {
     for (unsigned j = 0; j < 8000; ++j) {
       auto x = random();
       auto q = x >> g.shift;
-      CHECK(g.code(g.bucket(x), Ctrl::fp(q), q >> Layout::fp_bits) == x);
+      CHECK(g.origin(g.bucket(x)).code(Ctrl::fp(q), q >> Layout::fp_bits) == x);
     }
     if (g.half() && g.regions == Layout::max_regions)
       break;
@@ -93,5 +137,6 @@ void layout() {
 int main() {
   residue();
   packed();
+  unpack();
   layout();
 }

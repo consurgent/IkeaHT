@@ -100,12 +100,21 @@ struct Layout {
     unsigned f = unsigned(code >> shift) & unsigned(ones(fp_bits));
     return half() ? b + ((b + f % 3) >> 1) : b;
   }
-  constexpr Word code(unsigned bucket, unsigned fp, Word suffix) const {
-    if (half()) {
-      unsigned digit = bucket % 3;
-      bucket = 2 * (bucket / 3) + (digit == 2 || (digit == 1 && fp % 3 == 0));
+  // All lanes in a bucket share their low address bits except in
+  // the middle of a triple. There the fingerprint decides the last bit.
+  struct Origin {
+    unsigned base, shift;
+    bool middle;
+    constexpr Word code(unsigned fp, Word suffix) const {
+      unsigned low = base | (middle && fp % 3 == 0);
+      return low | ((fp | (suffix << fp_bits)) << shift);
     }
-    return bucket | ((fp | (suffix << fp_bits)) << shift);
+  };
+  constexpr Origin origin(unsigned bucket) const {
+    if (!half())
+      return {bucket, shift, false};
+    unsigned digit = bucket % 3;
+    return {2 * (bucket / 3) + (digit == 2), shift, digit == 1};
   }
 };
 

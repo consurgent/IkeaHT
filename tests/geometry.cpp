@@ -39,7 +39,7 @@ void inverse() {
         auto b = g.bucket(x);
         auto q = x >> g.shift;
         CHECK(b / g.buckets == g.region(x));
-        CHECK(g.code(b, Ctrl::fp(q), q >> Layout::fp_bits) == x);
+        CHECK(g.origin(b).code(Ctrl::fp(q), q >> Layout::fp_bits) == x);
         if (!half || r != Layout::max_regions)
           CHECK((g.next().region(x) & (r - 1)) == g.region(x));
       }

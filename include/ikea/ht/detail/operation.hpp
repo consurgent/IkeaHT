@@ -139,13 +139,13 @@ class Operation final : public Command {
           if constexpr (std::is_same_v<Action, op::get_t>)
             if (from)
               j = from[i];
-          auto key = object<K>(mix.key(w.codes[j]));
+          auto key = object<K>(traversal && Wave::scan_keys ? w.codes[j] : mix.key(w.codes[j]));
           auto index = traversal ? base : positions ? positions[i] : base + i;
           auto row = [&] {
             if constexpr (set)
-              return result<K>{index, key, bool(w.found[j])};
+              return result<K>{index, key, traversal || w.found[j]};
             else
-              return result<K, V>{index, key, bool(w.found[j]), object<V>(w.values[j])};
+              return result<K, V>{index, key, traversal || w.found[j], object<V>(w.values[j])};
           }();
           using R = std::invoke_result_t<Result&, result<K, V>>;
           if constexpr (!traversal) {

@@ -9,6 +9,7 @@
 #endif
 
 #include "control.hpp"
+#include "layout.hpp"
 #include "word.hpp"
 
 namespace ikea::ht::detail {
@@ -36,12 +37,7 @@ inline unsigned append_packed(Ctrl& in, const byte* input, unsigned bits, Ctrl& 
   unsigned count = std::popcount(bits);
   if (count > 32 - start) {
     count = 32 - start;
-#if defined(__BMI2__)
-    bits = _pdep_u32(unsigned(ones(count)), bits);
-#else
-    while (unsigned(std::popcount(bits)) > count)
-      bits ^= std::bit_floor(bits);
-#endif
+    bits = first_lanes(bits, count);
   }
   output += start * stride;
 #if defined(__AVX512VBMI2__) && defined(__AVX512BW__) && defined(__BMI2__)
@@ -61,8 +57,12 @@ inline unsigned append_packed(Ctrl& in, const byte* input, unsigned bits, Ctrl& 
     for (unsigned i = 0; i < 32; i += block) {
       auto lanes = _pdep_u64(bits >> i, starts) * record;
       auto bytes = _mm512_maskz_loadu_epi8(lanes, input + i * stride);
-      _mm512_mask_compressstoreu_epi8(output, lanes, bytes);
-      output += std::popcount(lanes);
+      // Keep compression separate from the store. A memory destination
+      // is particularly expensive on Zen 4.
+      auto n = std::popcount(lanes);
+      auto packed = _mm512_maskz_compress_epi8(lanes, bytes);
+      _mm512_mask_storeu_epi8(output, ones(n), packed);
+      output += n;
     }
   }
   _mm512_store_si512(in.lanes, _mm512_mask_mov_epi16(group, bits, _mm512_and_si512(filter, group)));
