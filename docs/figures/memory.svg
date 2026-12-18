@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="974" height="525" viewBox="0 0 974 525" role="img">
+<title>Space requested for the live indexes</title><desc>Ryzen 9700X   ·   Table and worker storage in MiB   ·   Smaller is farther left on the log scale</desc>
+<style>
+text{font-family:"DejaVu Sans",Arial,sans-serif;font-size:15px;fill:#113343;font-variant-numeric:tabular-nums}
+.title{font-size:23px;font-weight:bold}.label{font-weight:bold}.key{fill:#4a606b;font-size:14px}
+.up{fill:#006b5b}.down{fill:#b23b1e}.end{font-weight:bold}
+.track{stroke:#99aaaf;stroke-width:2}.grid{stroke:#dbe4e4}.base{stroke:#799299}
+.ikeaht{fill:#006b5b}.boost{fill:#634998}
+path.ikeaht,path.boost{stroke:#006b5b;stroke-width:2.2;fill:none;stroke-linejoin:round}
+path.boost{stroke:#634998}
+</style>
+<rect width="100%" height="100%" fill="#fbfcfa"/>
+<text x="24.0" y="36.0" text-anchor="start" class="title">Space requested for the live indexes</text>
+<text x="24.0" y="62.0" text-anchor="start" class="key">Ryzen 9700X   ·   Table and worker storage in MiB   ·   Smaller is farther left on the log scale</text>
+<rect class="ikeaht" x="737.0" y="27" width="10" height="10"/>
+<text x="757.0" y="37.0" text-anchor="start" class="ikeaht label">IkeaHT</text>
+<circle cx="857.0" cy="32.0" r="5" class="boost"/>
+<text x="872.0" y="37.0" text-anchor="start" class="boost label">Boost</text>
+<path class="grid" d="M24.0 140.0L950.0 140.0"/>
+<text x="24.0" y="163.0" text-anchor="start" class="">Build index</text>
+<text x="237.0" y="163.0" text-anchor="end" class="key">2</text>
+<path class="grid" d="M24.0 176.0L950.0 176.0"/>
+<text x="24.0" y="199.0" text-anchor="start" class="">Group events</text>
+<text x="237.0" y="199.0" text-anchor="end" class="key">1</text>
+<path class="grid" d="M24.0 212.0L950.0 212.0"/>
+<text x="24.0" y="235.0" text-anchor="start" class="">Update counts</text>
+<text x="237.0" y="235.0" text-anchor="end" class="key">2</text>
+<path class="grid" d="M24.0 248.0L950.0 248.0"/>
+<text x="24.0" y="271.0" text-anchor="start" class="">Read 2.8M</text>
+<text x="237.0" y="271.0" text-anchor="end" class="key">2</text>
+<path class="grid" d="M24.0 284.0L950.0 284.0"/>
+<text x="24.0" y="307.0" text-anchor="start" class="">Read 52k</text>
+<text x="237.0" y="307.0" text-anchor="end" class="key">2</text>
+<path class="grid" d="M24.0 320.0L950.0 320.0"/>
+<text x="24.0" y="343.0" text-anchor="start" class="">Join</text>
+<text x="237.0" y="343.0" text-anchor="end" class="key">2</text>
+<path class="grid" d="M24.0 356.0L950.0 356.0"/>
+<text x="24.0" y="379.0" text-anchor="start" class="">BFS</text>
+<text x="237.0" y="379.0" text-anchor="end" class="key">2</text>
+<path class="grid" d="M24.0 392.0L950.0 392.0"/>
+<text x="24.0" y="415.0" text-anchor="start" class="">Match passages</text>
+<text x="237.0" y="415.0" text-anchor="end" class="key">2</text>
+<text x="24.0" y="126.0" text-anchor="start" class="key">Index</text>
+<text x="237.0" y="126.0" text-anchor="end" class="key">Settings</text>
+<path class="base" d="M24.0 428.0L950.0 428.0"/>
+<text x="24.0" y="456.0" text-anchor="start" class="label">Median saving</text>
+<text x="24.0" y="482.0" text-anchor="start" class="key">Smaller with IkeaHT</text>
+<text x="269.0" y="98.0" text-anchor="start" class="label">1 worker</text>
+<text x="269.0" y="126.0" text-anchor="middle" class="key">0.25</text>
+<path class="grid" d="M269.0 140.0L269.0 428.0"/>
+<text x="305.4" y="126.0" text-anchor="middle" class="key">1</text>
+<path class="grid" d="M305.4 140.0L305.4 428.0"/>
+<text x="341.9" y="126.0" text-anchor="middle" class="key">4</text>
+<path class="grid" d="M341.9 140.0L341.9 428.0"/>
+<text x="378.3" y="126.0" text-anchor="middle" class="key">16</text>
+<path class="grid" d="M378.3 140.0L378.3 428.0"/>
+<text x="414.8" y="126.0" text-anchor="middle" class="key">64</text>
+<path class="grid" d="M414.8 140.0L414.8 428.0"/>
+<text x="518.0" y="126.0" text-anchor="end" class="ikeaht label">IkeaHT</text>
+<text x="591.0" y="126.0" text-anchor="end" class="boost label">Boost</text>
+<path class="track" d="M369.8 154.0L389.3 162.0"/>
+<rect class="ikeaht" x="364.8" y="149" width="10" height="10"/>
+<circle cx="389.3" cy="162.0" r="5" class="boost"/>
+<text x="518.0" y="163.0" text-anchor="end" class="">11.58</text>
+<text x="591.0" y="163.0" text-anchor="end" class="">24.25</text>
+<path class="track" d="M334.4 190.0L360.1 198.0"/>
+<rect class="ikeaht" x="329.4" y="185" width="10" height="10"/>
+<circle cx="360.1" cy="198.0" r="5" class="boost"/>
+<text x="518.0" y="199.0" text-anchor="end" class="">3.01</text>
+<text x="591.0" y="199.0" text-anchor="end" class="">8.00</text>
+<path class="track" d="M375.7 226.0L389.3 234.0"/>
+<rect class="ikeaht" x="370.7" y="221" width="10" height="10"/>
+<circle cx="389.3" cy="234.0" r="5" class="boost"/>
+<text x="518.0" y="235.0" text-anchor="end" class="">14.50</text>
+<text x="591.0" y="235.0" text-anchor="end" class="">24.25</text>
+<path class="track" d="M399.7 262.0L414.8 270.0"/>
+<rect class="ikeaht" x="394.7" y="257" width="10" height="10"/>
+<circle cx="414.8" cy="270.0" r="5" class="boost"/>
+<text x="518.0" y="271.0" text-anchor="end" class="">36.12</text>
+<text x="591.0" y="271.0" text-anchor="end" class="">64.00</text>
+<path class="track" d="M291.3 298.0L305.4 306.0"/>
+<rect class="ikeaht" x="286.3" y="293" width="10" height="10"/>
+<circle cx="305.4" cy="306.0" r="5" class="boost"/>
+<text x="518.0" y="307.0" text-anchor="end" class="">0.58</text>
+<text x="591.0" y="307.0" text-anchor="end" class="">1.00</text>
+<path class="track" d="M337.5 334.0L360.1 342.0"/>
+<rect class="ikeaht" x="332.5" y="329" width="10" height="10"/>
+<circle cx="360.1" cy="342.0" r="5" class="boost"/>
+<text x="518.0" y="343.0" text-anchor="end" class="">3.38</text>
+<text x="591.0" y="343.0" text-anchor="end" class="">8.00</text>
+<path class="track" d="M335.3 370.0L343.5 378.0"/>
+<rect class="ikeaht" x="330.3" y="365" width="10" height="10"/>
+<circle cx="343.5" cy="378.0" r="5" class="boost"/>
+<text x="518.0" y="379.0" text-anchor="end" class="">3.11</text>
+<text x="591.0" y="379.0" text-anchor="end" class="">4.26</text>
+<path class="track" d="M372.3 406.0L392.9 414.0"/>
+<rect class="ikeaht" x="367.3" y="401" width="10" height="10"/>
+<circle cx="392.9" cy="414.0" r="5" class="boost"/>
+<text x="518.0" y="415.0" text-anchor="end" class="">12.71</text>
+<text x="591.0" y="415.0" text-anchor="end" class="">27.86</text>
+<text x="269.0" y="456.0" text-anchor="start" class="up label">44%</text>
+<text x="269.0" y="482.0" text-anchor="start" class="key">15 of 15 settings</text>
+<text x="626.0" y="98.0" text-anchor="start" class="label">8 workers</text>
+<text x="626.0" y="126.0" text-anchor="middle" class="key">0.25</text>
+<path class="grid" d="M626.0 140.0L626.0 428.0"/>
+<text x="662.4" y="126.0" text-anchor="middle" class="key">1</text>
+<path class="grid" d="M662.4 140.0L662.4 428.0"/>
+<text x="698.9" y="126.0" text-anchor="middle" class="key">4</text>
+<path class="grid" d="M698.9 140.0L698.9 428.0"/>
+<text x="735.3" y="126.0" text-anchor="middle" class="key">16</text>
+<path class="grid" d="M735.3 140.0L735.3 428.0"/>
+<text x="771.8" y="126.0" text-anchor="middle" class="key">64</text>
+<path class="grid" d="M771.8 140.0L771.8 428.0"/>
+<text x="875.0" y="126.0" text-anchor="end" class="ikeaht label">IkeaHT</text>
+<text x="948.0" y="126.0" text-anchor="end" class="boost label">Boost</text>
+<path class="track" d="M729.2 154.0L747.1 162.0"/>
+<rect class="ikeaht" x="724.2" y="149" width="10" height="10"/>
+<circle cx="747.1" cy="162.0" r="5" class="boost"/>
+<text x="875.0" y="163.0" text-anchor="end" class="">12.66</text>
+<text x="948.0" y="163.0" text-anchor="end" class="">25.02</text>
+<path class="track" d="M698.0 190.0L717.9 198.0"/>
+<rect class="ikeaht" x="693.0" y="185" width="10" height="10"/>
+<circle cx="717.9" cy="198.0" r="5" class="boost"/>
+<text x="875.0" y="199.0" text-anchor="end" class="">3.86</text>
+<text x="948.0" y="199.0" text-anchor="end" class="">8.26</text>
+<path class="track" d="M734.7 226.0L747.1 234.0"/>
+<rect class="ikeaht" x="729.7" y="221" width="10" height="10"/>
+<circle cx="747.1" cy="234.0" r="5" class="boost"/>
+<text x="875.0" y="235.0" text-anchor="end" class="">15.60</text>
+<text x="948.0" y="235.0" text-anchor="end" class="">25.02</text>
+<path class="track" d="M756.8 262.0L771.8 270.0"/>
+<rect class="ikeaht" x="751.8" y="257" width="10" height="10"/>
+<circle cx="771.8" cy="270.0" r="5" class="boost"/>
+<text x="875.0" y="271.0" text-anchor="end" class="">36.15</text>
+<text x="948.0" y="271.0" text-anchor="end" class="">64.00</text>
+<path class="track" d="M684.2 298.0L662.4 306.0"/>
+<rect class="ikeaht" x="679.2" y="293" width="10" height="10"/>
+<circle cx="662.4" cy="306.0" r="5" class="boost"/>
+<text x="875.0" y="307.0" text-anchor="end" class="">2.29</text>
+<text x="948.0" y="307.0" text-anchor="end" class="">1.00</text>
+<path class="track" d="M694.7 334.0L717.1 342.0"/>
+<rect class="ikeaht" x="689.7" y="329" width="10" height="10"/>
+<circle cx="717.1" cy="342.0" r="5" class="boost"/>
+<text x="875.0" y="343.0" text-anchor="end" class="">3.41</text>
+<text x="948.0" y="343.0" text-anchor="end" class="">8.00</text>
+<path class="track" d="M702.2 370.0L700.5 378.0"/>
+<rect class="ikeaht" x="697.2" y="365" width="10" height="10"/>
+<circle cx="700.5" cy="378.0" r="5" class="boost"/>
+<text x="875.0" y="379.0" text-anchor="end" class="">4.54</text>
+<text x="948.0" y="379.0" text-anchor="end" class="">4.26</text>
+<path class="track" d="M729.3 406.0L749.9 414.0"/>
+<rect class="ikeaht" x="724.3" y="401" width="10" height="10"/>
+<circle cx="749.9" cy="414.0" r="5" class="boost"/>
+<text x="875.0" y="415.0" text-anchor="end" class="">12.74</text>
+<text x="948.0" y="415.0" text-anchor="end" class="">27.86</text>
+<text x="626.0" y="456.0" text-anchor="start" class="up label">44%</text>
+<text x="626.0" y="482.0" text-anchor="start" class="key">11 of 15 settings</text>
+<text x="24.0" y="509.0" text-anchor="start" class="key">Rows combine settings that use the same kind of index. Each of the 15 settings counts once in the median.</text>
+</svg>

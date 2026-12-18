@@ -3,10 +3,14 @@
 
 """Accounting and reproducibility of the performance figures."""
 
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 
+import figures
 import measurements
 import results
 
@@ -187,3 +191,91 @@ class Results(unittest.TestCase):
             list(results.reduce_panel(rows[:-1], ("select",)))
         with self.assertRaisesRegex(ValueError, "duplicate treatment"):
             list(results.reduce_panel(rows + [rows[0]], ("select",)))
+
+    def test_budget(self):
+        data = {
+            ("test", "lookup", "large"): {
+                (1, "ikeaht"): 2,
+                (1, "frozen"): 3,
+                (1, "boost"): 6,
+                (8, "ikeaht"): 7,
+                (8, "frozen"): 2,
+                (8, "boost"): 12,
+            }
+        }
+
+        def compare(p):
+            return figures.compare(data, "test", "lookup", "large", p)
+
+        self.assertEqual(compare(1), 2)
+        self.assertEqual(compare(8), 3)
+        data["test", "lookup", "large"][8, "boost_cvisit"] = 1
+        self.assertEqual(compare(8), 0.5)
+
+    def test_overview_retains_crossovers(self):
+        data = {
+            ("chip", job, key): {(1, "ikeaht"): 1, (1, "boost"): 2}
+            for _, _, job, key in figures.JOBS
+        }
+        data["chip", "lookup", "52127/95"][1, "boost"] = 0.6
+        bands = dict(figures.ranges(data, "chip", 1))
+        self.assertEqual(set(bands), set(figures.LABELS))
+        self.assertEqual(bands["lookup/52127"], (0.6, 2))
+        self.assertEqual(bands["lookup/2800417"], (2, 2))
+
+    def test_mark_a_transient_peak_only_in_its_first_interval(self):
+        points = [
+            {"rss": rss, "peak_rss": peak}
+            for rss, peak in [(1, 1), (2, 3), (1, 3), (4, 4), (5, 6), (4, 6)]
+        ]
+        self.assertEqual(list(figures.high_water_marks(points)), [points[1], points[4]])
+        # A map can reach its maximum without a transient.
+        self.assertEqual(
+            list(figures.high_water_marks(points[:4])), [points[1], points[3]]
+        )
+        for bad in [{"rss": 5, "peak_rss": 5}, {"rss": 8, "peak_rss": 7}]:
+            with self.assertRaisesRegex(ValueError, "high-water mark"):
+                list(figures.high_water_marks([*points, bad]))
+
+    def test_require_the_whole_curve(self):
+        def draw(arm, end):
+            return {"strategy": arm, "end": end, "live": end}
+
+        ends = [256, 512]
+        rows = [draw(arm, end) for arm in figures.ARMS for end in ends]
+        series = figures.samples(rows[::-1], ["live"], ends)
+        self.assertEqual([r["end"] for r in series["boost"]], ends)
+        for bad in (rows[1:], rows[1::2], [*rows, rows[0]]):
+            with self.assertRaisesRegex(ValueError, "growth curve"):
+                figures.samples(bad, ["live"], ends)
+
+    def test_redraw(self):
+        with tempfile.TemporaryDirectory() as out:
+            with patch.object(sys, "argv", ["figures", "--out", out]):
+                figures.main()
+            images = list(Path(out).glob("*.svg"))
+            self.assertEqual(
+                {p.stem for p in images},
+                {
+                    "overview",
+                    "overview-stacked",
+                    "throughput",
+                    "throughput-stacked",
+                    "construction",
+                    "memory",
+                    "columns",
+                    "growth",
+                    "growth-stacked",
+                    "residency",
+                },
+            )
+            for image in images:
+                root = ElementTree.parse(image).getroot()
+                for tag in ("title", "desc"):
+                    self.assertTrue(root.findtext(f"{{*}}{tag}"), image.name)
+                self.assertEqual(
+                    image.read_text(encoding="utf-8"),
+                    (figures.ROOT / "docs/figures" / image.name).read_text(
+                        encoding="utf-8"
+                    ),
+                )
