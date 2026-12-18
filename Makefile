@@ -7,7 +7,7 @@ BOOST ?= /usr/include
 CXXSTD := -std=c++20 -pthread
 WARN := -Wall -Wextra -Wpedantic
 TARGET ?= -march=native
-.PHONY: all help operators benchmark peers check-boost
+.PHONY: all help operators benchmark peers test-benchmark check-boost
 .PHONY: test examples format-check test-diagnostics
 all: test examples
 
@@ -18,12 +18,16 @@ help:
 	  'make operators         Build Boost 1.90 comparisons on Linux or macOS' \
 	  'make benchmark         Add the Linux service measurements' \
 	  'make peers             Add Abseil and Folly to the single-worker driver' \
+	  'make test-benchmark    Run all jobs with answer and accounting checks' \
 	  'make format-check      Check formatting with clang-format-21 and ruff' \
 	  'Set BOOST to the directory containing boost/.' \
 	  'Use a fresh BUILD directory when changing compiler, target or flags.'
 
 operators: $(addprefix $(BUILD)/benchmark/,slice ownership applications)
 benchmark: operators $(BUILD)/benchmark/service $(BUILD)/benchmark/trajectory
+test-benchmark: benchmark
+	python3 tools/check_callers.py $(BUILD)
+
 check-boost:
 	@for h in concurrent_flat_map unordered_flat_map unordered_flat_set; do \
 	  test -f "$(BOOST)/boost/unordered/$$h.hpp" || { \
