@@ -253,10 +253,10 @@ class table {
   }
   /// Number of independent contexts. Only one thread may drive each context.
   unsigned workers() const noexcept { return team.count(); }
-  /// True after an irreversible transition to read-only access.
+  /// True while independent readers share read-only access to the table.
   bool frozen() const noexcept { return team.store.frozen; }
   /// Capture the current key-to-worker rule. May run alongside ordinary
-  /// worker calls. Synchronize with resize and freeze. Growth preserves
+  /// worker calls. Synchronize with all team changes. Growth preserves
   /// the rule. Recapture it after a change of team and discard it after
   /// freeze, when this call throws std::logic_error. Submissions always
   /// use the current rule, even when the producer used an older one.
@@ -272,6 +272,13 @@ class table {
   /// Zero readers throws std::invalid_argument. Repeating freeze succeeds
   /// only with the same reader count.
   [[nodiscard]] bool freeze(unsigned readers = 1) { return team.freeze(readers); }
+  /// Replace frozen readers with mutable owners. Finish all handles,
+  /// synchronize all drivers and retire any detached transport first
+  /// (maintain on worker zero). Returns false if the table is mutable,
+  /// busy or writers exceeds max_shards(). Entries stay in place.
+  /// Recapture routing() and drive every owner after success. Invalid
+  /// counts and allocation errors behave as for resize_shards().
+  [[nodiscard]] bool unfreeze(unsigned writers = 1) { return team.install_writers(writers, true); }
   /// Geometric limit on mutable owners at a synchronized boundary, including
   /// any migrating source. The transport budget can impose a tighter limit.
   unsigned max_shards() const noexcept {
@@ -283,7 +290,7 @@ class table {
   /// Zero or an unsupported count throws std::invalid_argument. An excess
   /// transport request throws std::length_error. On failure the original
   /// team and its progress remain intact.
-  [[nodiscard]] bool resize_shards(unsigned n) { return team.resize(n); }
+  [[nodiscard]] bool resize_shards(unsigned n) { return team.install_writers(n, false); }
   /// Start a sequence on the given worker, defaulting to worker zero.
   /// Prepare and bind before submitting. Submission, close(), progress(),
   /// done() and outcome() are noexcept. Check outcome() on the producer

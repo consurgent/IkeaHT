@@ -251,6 +251,19 @@ void partial_handoff() {
     t.progress();
   while (t.maintain()) {}
   CHECK(t.size() == n && t.settled() && seen == n);
+  CHECK(t.freeze(3));
+  fail_array = true;
+  try {
+    (void)t.unfreeze(3);
+    CHECK(false);
+  } catch (const std::bad_alloc&) {}
+  CHECK(!fail_array && t.frozen() && t.workers() == 3 && t.size() == n);
+  auto verify = t.prepare(2);
+  verify.bind(ht::op::get, [](auto r) { CHECK(r.found && r.key == r.value); })(keys);
+  verify.close();
+  while (!verify.done())
+    t.progress(2);
+  CHECK(verify.outcome() && verify.outcome().delivered == n && t.unfreeze(3));
 }
 
 void failed_packet(bool report, unsigned width, bool local = false, bool combined = false) {

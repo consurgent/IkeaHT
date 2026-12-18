@@ -81,5 +81,48 @@ int main(int argc, char** argv) {
   for (auto& thread : threads)
     thread.join();
   CHECK(t.size() == size && !t.pending());
+
+  rejects([&] { (void)t.unfreeze(0); });
+  CHECK(!t.unfreeze(t.max_shards() + 1));
+  auto last = t.prepare(n - 1);
+  auto get =
+      last.bind(ht::op::get, [&](auto r) { CHECK(r.value == values.back() && !t.unfreeze()); });
+  CHECK(!t.unfreeze());
+  get(size);
+  last.close();
+  CHECK(!t.unfreeze());
+  while (!last.done())
+    t.progress(n - 1);
+  CHECK(t.unfreeze(2) && !t.frozen() && t.workers() == 2);
+  CHECK(last.outcome() && last.outcome().delivered == 1 && get.closed());
+  CHECK(t.stats().storage_bytes == before.storage_bytes && t.stats().transport_bytes);
+  CHECK(!t.unfreeze(2));
+  auto write = t.prepare(1 - t.routing()(size));
+  write.bind(ht::op::set)(size, 17);
+  write.close();
+  while (t.pending()) {
+    t.progress(0);
+    t.progress(1);
+  }
+  CHECK(write.outcome() && t.freeze(2));
+  // The retired lanes still occupy the transport budget. An equal
+  // count of readers and writers does not make the team reusable.
+  CHECK(!t.unfreeze(2) && t.stats().retiring_transport_bytes);
+  while (t.maintain()) {}
+  CHECK(t.unfreeze(2) && t.stats().transport_bytes);
+  auto check = t.prepare();
+  check.bind(ht::op::get, [](auto row) { CHECK(row.found && row.value == 17); })(size);
+  check.close();
+  while (t.pending()) {
+    t.progress(0);
+    t.progress(1);
+  }
+  CHECK(check.outcome() && check.outcome().delivered == 1);
+
+  ht::table<unsigned> empty({.transport_budget = 0});
+  CHECK(empty.freeze(3));
+  rejects([&] { (void)empty.unfreeze(2); });
+  CHECK(empty.frozen() && empty.workers() == 3 && empty.unfreeze());
+  CHECK(!empty.size() && empty.workers() == 1 && !empty.frozen());
   CHECK(test::mistake.empty());
 }

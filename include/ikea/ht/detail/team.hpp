@@ -102,11 +102,13 @@ class Team {
     install(readers, true);
     return true;
   }
-  bool resize(unsigned n) {
+  bool install_writers(unsigned n, bool from_readers) {
     Layout::check_workers(n);
-    if (store.frozen || !idle() || (store.current && n > store.families()))
+    if (store.frozen != from_readers || !idle() || (store.current && n > store.families()))
       return false;
-    if (count() != n)
+    // Even at equal counts, readers have no transport and each sees
+    // every region. Only a mutable team can keep the current assignment.
+    if (from_readers || count() != n)
       install(n, false);
     return true;
   }
