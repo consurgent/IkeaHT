@@ -4,8 +4,10 @@
 """Design and inference tests that need no installed benchmark dependencies."""
 
 import copy
+import io
 import json
 import random
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +15,7 @@ from unittest.mock import patch
 
 import compare
 import discover
+import evaluate
 import machine
 import observations
 import survey
@@ -47,6 +50,40 @@ class Sampling(unittest.TestCase):
             )
         )
 
+    def test_performance_guide(self):
+        # Inspect the actual copyable commands without a build or network.
+        with (
+            patch.object(evaluate, "INPUT", self.root / "separate folder"),
+            patch.object(survey, "RUNS", self.root),
+        ):
+            for name in evaluate.RECIPES:
+                with (
+                    self.subTest(name=name),
+                    patch("sys.stdout", new_callable=io.StringIO) as log,
+                    patch("sys.argv", ["evaluate", name, "--tag", "demo", "--show"]),
+                ):
+                    evaluate.main()
+                    draws = [
+                        cmd[2:]
+                        for cmd in map(shlex.split, log.getvalue().splitlines())
+                        if cmd[1:2] == ["tools/survey.py"]
+                    ]
+                    expected = {"quick": 1, "adaptive": 3}.get(name, 2)
+                    self.assertEqual(len(draws), expected)
+                    spec, walks_, _ = self.plan(
+                        *draws[0][1:], seed=evaluate.RECIPES[name].seed
+                    )
+                    self.assertEqual(len(walks_), 2 if name == "quick" else 5)
+                    axes = evaluate.RECIPES[name].split.split(",")
+                    if name == "adaptive":
+                        axes.append("hit")
+                    self.assertEqual(spec["cross"], axes)
+                    if name != "quick":
+                        self.assertIn("--confirm", draws[-1])
+                    if name == "adaptive":
+                        self.assertIn("--fresh", draws[1])
+                    self.assertFalse(any(self.root.iterdir()))
+
     def test_setup_order_balances_walks_and_survives_replay(self):
         _, groups, _ = self.plan(
             "job=join", "workers=8", "select=5,95", "--cross", "select", "--walks", "5"
@@ -65,6 +102,35 @@ class Sampling(unittest.TestCase):
             self.assertEqual(
                 survey.participants(earlier, groups[0][0]), walks.CONTROLS["join"]
             )
+
+    def test_recipe_inputs_and_collisions(self):
+        with (
+            patch.object(evaluate, "INPUT", self.root),
+            patch.object(survey, "RUNS", self.root),
+        ):
+            preview = evaluate.prepare("amounts", None, True)
+            self.assertEqual(evaluate.prepare("amounts", None), preview)
+            self.assertEqual(
+                survey.digest(self.root / "customers.u64"),
+                "4e143f740aace9da68f29f01e3b8ceb87594f360f06ec6c981abd766526ea51d",
+            )
+            self.assertEqual(
+                survey.digest(self.root / "amounts.u64"),
+                "437b3b7f023a3823b08feda02495331e9e317faf25c64f83a6277acc0c74c815",
+            )
+            with self.assertRaisesRegex(ValueError, "--books"):
+                evaluate.prepare("prose", self.root)
+            (self.root / "pg100.body").write_bytes(b"not the recorded input")
+            with self.assertRaisesRegex(ValueError, "edition"):
+                evaluate.prepare("prose", self.root)
+            (self.root / "demo-build-check").mkdir()
+            with (
+                patch("sys.argv", ["evaluate", "group", "build", "--tag", "demo"]),
+                patch("subprocess.run") as launch,
+            ):
+                with self.assertRaisesRegex(ValueError, "demo-build-check"):
+                    evaluate.main()
+                launch.assert_not_called()
 
     def test_fail_before_execution(self):
         for arg in (

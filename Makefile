@@ -3,7 +3,8 @@
 
 CXXFLAGS ?= -O3
 BUILD ?= build
-BOOST ?= /usr/include
+# Reuse the headers checked and unpacked by evaluate.py --fetch-boost.
+BOOST ?= $(if $(wildcard build/boost_1_90_0/boost/version.hpp),build/boost_1_90_0,/usr/include)
 CXXSTD := -std=c++20 -pthread
 WARN := -Wall -Wextra -Wpedantic
 TARGET ?= -march=native
