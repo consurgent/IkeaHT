@@ -1,0 +1,5 @@
+origin,strategy,entries,requests,capacity,key_bytes_min,key_bytes_max,packed_value_bytes_min,packed_value_bytes_max,source_entries_max,bytes,min_bytes,max_bytes,storage_bytes,buffer_bytes
+1,readers,52127,52127,65536,5,5,2,2,0,644064,644064,644064,606880,0
+2,readers,52127,52127,65536,5,5,2,2,0,644064,644064,644064,606880,0
+4,readers,52127,52127,131072,5,5,2,2,0,1217856,1217856,1217856,1180672,0
+8,readers,52127,52127,262144,5,5,2,2,0,2398208,2398208,2398208,2361024,0
