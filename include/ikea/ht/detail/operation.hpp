@@ -81,13 +81,13 @@ class Operation final : public Command {
                   "modify and combine require a writable value reference (V& or auto&)");
     auto value = object<V>(before.value);
     using R = std::invoke_result_t<const Edit&, K, bool, V&, Args...>;
-    if constexpr (std::is_void_v<R>)
-      std::invoke(edit, std::move(key), bool(before.found), value, std::move(args)...);
-    else {
-      static_assert(std::is_same_v<R, modify_action>, "a modifier returns void or modify_action");
+    if constexpr (std::is_same_v<R, modify_action>) {
       if (std::invoke(edit, std::move(key), bool(before.found), value, std::move(args)...) ==
           modify_action::erase)
         return {};
+    } else {
+      static_assert(std::is_void_v<R>, "a map modifier returns void or modify_action");
+      std::invoke(edit, std::move(key), bool(before.found), value, std::move(args)...);
     }
     return {bits(value), true};
   }
@@ -128,8 +128,8 @@ class Operation final : public Command {
     }
   }
 
-  void visit(Wave w, index_type base, const index_type* positions,
-             const uint8_t* from) noexcept override {
+  unsigned visit(Wave w, index_type base, const index_type* positions,
+                 const uint8_t* from) noexcept override {
     if constexpr (reporting) {
       auto& state = session.status;
       auto mix = session.producer.owner.store.mix;
@@ -141,17 +141,31 @@ class Operation final : public Command {
               j = from[i];
           auto key = object<K>(mix.key(w.codes[j]));
           auto index = traversal ? base : positions ? positions[i] : base + i;
-          if constexpr (set)
-            std::invoke(visitor, result<K>{index, key, bool(w.found[j])});
-          else
-            std::invoke(visitor,
-                        result<K, V>{index, key, bool(w.found[j]), object<V>(w.values[j])});
+          auto row = [&] {
+            if constexpr (set)
+              return result<K>{index, key, bool(w.found[j])};
+            else
+              return result<K, V>{index, key, bool(w.found[j]), object<V>(w.values[j])};
+          }();
+          using R = std::invoke_result_t<Result&, result<K, V>>;
+          if constexpr (!traversal) {
+            std::invoke(visitor, std::move(row));
+          } else if constexpr (std::is_same_v<R, scan_action>) {
+            if (visitor(std::move(row)) == scan_action::stop) {
+              session.stopping = true;
+              return i + 1;
+            }
+          } else {
+            static_assert(std::is_void_v<R>, "a scan visitor returns void or scan_action");
+            visitor(std::move(row));
+          }
         } catch (...) {
           if (!state.callback_error)
             state.callback_error = std::current_exception();
         }
       }
     }
+    return w.size;
   }
 };
 }  // namespace ikea::ht::detail

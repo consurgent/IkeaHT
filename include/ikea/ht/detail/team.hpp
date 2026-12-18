@@ -39,8 +39,10 @@ class Team {
     std::vector<Worker> incoming;
     incoming.reserve(count);
     for (unsigned i = 0; i < count; ++i) {
+      // Frozen readers share access to all keys. Give each a disjoint
+      // range as well, for callers that divide a scan between workers.
       incoming.emplace_back(store, per ? box_capacity : probe_width,
-                            freeze ? Stripes{} : Stripes(next, i));
+                            Stripes(Assignment{count, period}, i));
       if (per)
         incoming.back().port = std::make_unique<Port>(next, i, box_capacity, credits, probe_width,
                                                       budget / count - per);

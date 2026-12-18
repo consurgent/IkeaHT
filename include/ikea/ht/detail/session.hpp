@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -57,7 +58,7 @@ struct Command {
 
  private:
   virtual void apply(Owner&, Wave, unsigned&) const = 0;
-  virtual void visit(Wave, index_type, const index_type*, const uint8_t*) noexcept = 0;
+  virtual unsigned visit(Wave, index_type, const index_type*, const uint8_t*) noexcept = 0;
 };
 
 struct Session {
@@ -76,9 +77,29 @@ struct Session {
   std::unique_ptr<Command> commands;
   std::shared_ptr<Session> next;
   size_t outstanding = 0;
-  unsigned scanning = 0;
-  bool interrupted = false;
+  unsigned scan_parts = 0;
+  bool stopping = false, interrupted = false;
   Phase phase = Phase::setup;
+
+  // One scan per session. Claim all its parts before the first wait
+  // for credit, which can run callbacks for an earlier submission.
+  void begin_scan(unsigned parts) noexcept {
+    assert(!scan_parts && parts);
+    scan_parts = parts;
+    stopping = interrupted = false;
+  }
+  // Release one part only on its terminal reply. Stopping delivery
+  // cannot undo an interruption already reported by another owner.
+  void end_partition(bool invalid) noexcept {
+    assert(scan_parts);
+    interrupted |= invalid;
+    if (--scan_parts == 0) {
+      status.scan_stopped |= stopping;
+      status.scan_interrupted |= interrupted;
+      status.processed += !interrupted;
+    }
+  }
+
   bool closed() const noexcept { return phase >= Phase::closed; }
   explicit Session(Worker& worker) : producer(worker) {}
   virtual ~Session() = default;
@@ -106,18 +127,21 @@ struct Session {
   virtual void notify(bool) noexcept {}
 };
 
-// Ordinary replies count original requests after any reconstruction.
-// Scan rows all share one request, accounted for at the terminal fragment.
+// A scan's rows share one index. All other replies count original
+// requests, including misses and silent edits, after reconstruction.
 inline void Command::deliver(Wave w, index_type base, const index_type* positions,
                              const uint8_t* from) noexcept {
-  if (reply != Reply::scan)
+  if (reply == Reply::scan) {
+    if (session.stopping)
+      return;
+  } else {
     session.status.processed += w.size;
-  if (reply != Reply::receipt) {
-    // One scan can deliver many rows for a single submission index.
-    auto& count = session.status.delivered;
-    count = std::min(count, UINT64_MAX - w.size) + w.size;
-    visit(w, base, positions, from);
+    if (reply == Reply::receipt)
+      return;
   }
+  auto n = visit(w, base, positions, from);
+  auto& count = session.status.delivered;
+  count = std::min(count, UINT64_MAX - n) + n;
 }
 
 template <class Finish>

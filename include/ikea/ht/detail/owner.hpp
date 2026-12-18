@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <type_traits>
 #include <utility>
 
+#include "../types.hpp"
 #include "execute.hpp"
 #include "generation.hpp"
 #include "layout.hpp"
@@ -16,7 +18,7 @@
 #include "word.hpp"
 
 namespace ikea::ht::detail {
-enum class Fragment : uint8_t { more, last, interrupted };
+enum class Fragment : uint8_t { more, last, interrupted, stop };
 
 // Indices survive a yield. The owner checks the version before
 // resuming. Limit both rows and empty ctrl inspected per turn.
@@ -25,8 +27,10 @@ struct Cursor {
   unsigned region = 0;
   size_t group = 0;
   unsigned lane = 0;
-  bool second = false;
+  bool second = false, whole = false;
   bool read(const Generation& g, Stripes owned, Wave& out, unsigned limit) {
+    if (owned.first == owned.last)
+      return true;
     auto buckets = g.layout.buckets;
     region = std::max(region, owned.first);
     unsigned groups = 64;
@@ -192,17 +196,22 @@ class Owner {
     } else
       edit_wave<report, false>(rehashes, *active, nullptr, w, done, edit);
   }
-  // Every opened cursor holds off assistance until its terminal
-  // fragment. An intervening edit is legal and invalidates the cursor.
-  Cursor begin_scan() noexcept {
+  // Only Fragment::more leaves a live cursor. The next turn either
+  // resumes it in traverse or releases it in end_scan on a stop.
+  // Edits can invalidate it. Assistance waits for every release.
+  Cursor begin_scan(scan_scope scope = scan_scope::all) noexcept {
     observe();
     ++scans;
-    return {version};
+    return {.version = version, .whole = store.frozen && scope == scan_scope::all};
+  }
+  void end_scan() noexcept {
+    assert(scans);
+    --scans;
   }
   Fragment traverse(Cursor& c, Wave& out) noexcept {
     auto limit = std::exchange(out.size, 0u);
     if (c.version == version && active) {
-      if (!c.read(c.second ? *source : *active, stripes, out, limit))
+      if (!c.read(c.second ? *source : *active, c.whole ? Stripes{} : stripes, out, limit))
         return Fragment::more;
       if (!c.second && source) {
         c = {version};
@@ -210,7 +219,7 @@ class Owner {
         return Fragment::more;
       }
     }
-    --scans;
+    end_scan();
     return c.version == version ? Fragment::last : Fragment::interrupted;
   }
   bool busy() const noexcept { return source || rehashes.pending() || stalled; }

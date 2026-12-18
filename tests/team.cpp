@@ -157,6 +157,24 @@ void clients(unsigned n, unsigned rows, unsigned probes, unsigned count, unsigne
   });
   for (unsigned k : visits)
     CHECK(k == 2);
+  // Every producer fills the minimum credit window with repeated
+  // stopped scans and lookups. Each cursor belongs to just one scan.
+  std::vector<unsigned> calls(n);
+  together(t, [&](auto& h, unsigned i) {
+    auto any = h.bind(ht::op::scan, [&, i](auto r) {
+      CHECK(here == i && r.index % 2 == 0 && r.found);
+      CHECK(++calls[i] == r.index / 2 + 1);
+      return ht::scan_action::stop;
+    });
+    auto get =
+        h.bind(ht::op::get, [i](auto r) { CHECK(here == i && r.index % 2 == 1 && r.found); });
+    for (unsigned j = 0; j < 17; ++j) {
+      any();
+      get(j);
+    }
+  });
+  for (auto k : calls)
+    CHECK(k == 17);
   if (n != 2) {
     CHECK(t.resize_shards(2));
     CHECK(t.routing() != route && t.routing().workers() == 2);
@@ -338,6 +356,25 @@ void local_column() {
     t.progress(1);
   }
   CHECK(visits == 2);
+
+  // The self lane also orders a partition scan between two writes.
+  // This scan has no reason to contact the idle remote worker.
+  auto order = t.prepare();
+  auto assign = order.bind(ht::op::set);
+  assign(self, 91);
+  order.bind(ht::op::scan, [&](auto r) {
+    CHECK(r.index == 1 && r.key == self && r.value == 91);
+    return ht::scan_action::stop;
+  })(ht::scan_scope::partition);
+  assign(self, 92);
+  order.bind(ht::op::get, [](auto r) { CHECK(r.index == 3 && r.value == 92); })(self);
+  order.close();
+  for (unsigned i = 0; !order.done(); ++i) {
+    CHECK(i < 100);
+    t.progress();
+  }
+  auto status = order.outcome();
+  CHECK(status && status.processed == 4 && status.delivered == 2 && status.scan_stopped);
 }
 
 void budget() {

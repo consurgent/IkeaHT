@@ -533,7 +533,8 @@ void index_limit(bool many_scan_rows) {
   CHECK(session.next_index() == limit - 1);
   CHECK(Worker::append<false>(session, &read, 7, 0) == limit - 1);
   CHECK(Worker::append<false>(session, &read, 8, 0) == ht::no_index);
-  CHECK(w.traverse(scan) == ht::no_index);
+  CHECK(w.traverse(scan, ht::scan_scope::all) == ht::no_index);
+  CHECK(w.traverse(scan, ht::scan_scope::partition) == ht::no_index);
   CHECK(w.submit(read, Words{}, Words{}) == limit);
   CHECK(w.progress());
   CHECK(seen == 7 && !session.status && session.status.submitted == limit);

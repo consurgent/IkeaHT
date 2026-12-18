@@ -131,10 +131,12 @@ class alignas(64) Worker {
     auto rows = input.view(column_limit);
     auto part = owner.traverse(scan.cursor, rows);
     scan.op->deliver(rows, scan.index);
-    if (part == Fragment::more)
-      return;
-    s.status.scan_interrupted |= part == Fragment::interrupted;
-    s.status.processed += part == Fragment::last;
+    if (part == Fragment::more) {
+      if (!s.stopping)
+        return;
+      owner.end_scan();
+    }
+    s.end_partition(part == Fragment::interrupted);
     --s.outstanding;
     scan.op = nullptr;
   }
@@ -251,7 +253,7 @@ class alignas(64) Worker {
     return work || owner.assist();
   }
 
-  index_type traverse(Command& op) noexcept {
+  index_type traverse(Command& op, scan_scope scope) noexcept {
     Call guard(*this);
     auto& s = op.session;
     if (s.next_index() == no_index)
@@ -260,13 +262,14 @@ class alignas(64) Worker {
     run_pending();
     auto index = s.status.submitted++;
     if (port) {
-      port->scan(op, index, owner);
+      port->scan(op, index, owner, scope);
       return index;
     }
     while (scan.op)
       fragment();
     ++s.outstanding;
-    scan = {&op, index, owner.begin_scan()};
+    s.begin_scan(1);
+    scan = {&op, index, owner.begin_scan(scope)};
     return index;
   }
 

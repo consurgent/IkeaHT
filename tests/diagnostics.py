@@ -19,6 +19,7 @@ int main() {
   auto set = h.bind(ht::op::set);
   auto add = h.bind(ht::op::modify, [](auto, bool, auto& v) noexcept { ++v; });
   auto get = h.bind(ht::op::get, [](ht::result<unsigned, unsigned>) {});
+  auto scan = h.bind(ht::op::scan, [](auto) { return ht::scan_action::stop; });
   set(7, 42);
   add(7);
   get(7);
@@ -30,7 +31,17 @@ int main() {
 CASES = {
     "missing operand": ("set(7, 42)", "set(7)", None),
     "unexpected operand": ("get(7)", "get(7, 42)", None),
+    "ambiguous scan stop": (
+        "return ht::scan_action::stop",
+        "return true",
+        "a scan visitor returns void or scan_action",
+    ),
     "copy of value": ("auto& v", "unsigned v", "writable value reference"),
+    "ambiguous map update": (
+        "++v;",
+        "return ++v != 0;",
+        "a map modifier returns void or modify_action",
+    ),
     "throwing edit": ("auto& v) noexcept", "auto& v)", "const-invocable and noexcept"),
     "wrong visitor": (
         "ht::result<unsigned, unsigned>",

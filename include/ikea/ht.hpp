@@ -70,21 +70,31 @@ class binding {
   /// True once the handle stops accepting work, including closure from
   /// a callback. Check on the producer between calls. Delivery can continue.
   [[nodiscard]] bool closed() const noexcept { return session->closed(); }
-  /// Queue one request and return its index within the handle. Call a
-  /// scan with no arguments. All rows in that scan share its index.
-  /// Returns no_index if the handle has run out of indices.
+  /// Submit one request and return its index within the handle, or
+  /// no_index on exhaustion. A result may arrive during this call or
+  /// later. Prepare its destination first. Call a scan with no arguments
+  /// for the whole table.
   index_type operator()(const Columns&... row) const noexcept {
-    if constexpr (sizeof...(Columns) == 0) {
-      session->check();
-      return session->producer.traverse(*command);
-    } else
+    if constexpr (sizeof...(Columns) == 0)
+      return (*this)(scan_scope::all);
+    else
       return detail::Worker::append<sizeof...(Columns) == 2>(*session, command,
                                                              detail::bits(row)...);
   }
-  /// Return the first index. Unequal lengths or insufficient indices
-  /// reject the entire call, return no_index and fail the completion.
-  /// Empty columns return the next index without consuming it. Inputs
-  /// are borrowed until return. Results may arrive later.
+  /// Queue a scan. Its index is shared by every row. To divide a traversal,
+  /// finish all producers' edits, then submit scan_scope::partition once
+  /// per worker. Stopping one partition leaves the others running.
+  index_type operator()(scan_scope scope) const noexcept
+    requires(sizeof...(Columns) == 0)
+  {
+    session->check();
+    return session->producer.traverse(*command, scope);
+  }
+  /// Submit columns and return the first index. Inputs must stay valid
+  /// and unchanged until return, including during callbacks. Results can
+  /// arrive during or after the call. Unequal lengths or too few indices
+  /// reject the whole call, return no_index and fail the completion.
+  /// Empty columns return the next index without consuming it.
   index_type operator()(std::span<const Columns>... columns) const noexcept
     requires(sizeof...(Columns) > 0)
   {
@@ -148,10 +158,10 @@ class handle {
   /// has been accepted, destruction closes without waiting. The producer
   /// must still drive completion and keep callback references alive.
   ~handle() { detail::Worker::release(token); }
-  /// Stop admission and dispatch partial boxes without waiting or calling
-  /// user code. A call in progress finishes its admitted input first. Local
-  /// tails can execute on the next progress call. Even an empty sequence
-  /// completes through progress. Repeated calls are harmless.
+  /// End submission without waiting or calling user code. Keep driving
+  /// progress and keep callback references alive until done(). A submission
+  /// already in progress finishes its admitted input. Close publishes partial
+  /// boxes. A local tail can run later. Repeated calls are harmless.
   void close() noexcept {
     if (token && !token->closed())
       token->producer.close(token);
@@ -169,17 +179,23 @@ class handle {
     return token->status;
   }
 
-  /// Read keys. The producer calls f(result<Key, Value>) for each executed
-  /// request, including misses. The index counts from zero across all bindings.
+  /// Bind a lookup. Call the binding with a key or a span of keys.
+  /// The producer invokes f(result<Key, Value>) for hits and misses, in
+  /// any order. Use result.index to place answers. Keep captured references
+  /// alive until completion. A visitor exception is recorded in outcome().
   template <class F>
   auto bind(op::get_t, F&& f) {
     return install<op::get_t>(detail::Silent{}, std::forward<F>(f));
   }
-  /// Call the binding with no arguments to visit entries in unspecified order.
-  /// Each result carries the scan's index. There is no concurrent snapshot.
-  /// Edits and generation changes can interrupt a traversal. Check completion
-  /// before using it. A stable table yields each key exactly once. A later
-  /// submission on this handle may have to advance the traversal first.
+  /// Visit entries in unspecified order. Call the binding without arguments
+  /// for all entries, or with scan_scope::partition for this worker's share.
+  /// Each result carries the scan's index. Return void to enumerate or use
+  /// scan_action::next and scan_action::stop to search. Stop affects just
+  /// this request. A later submission can advance an unfinished traversal.
+  ///
+  /// For exact coverage, finish all writers on all workers first and keep
+  /// the table stable. Concurrent edits can invalidate a cursor even when
+  /// another owner found a match. Keep driving and check the final outcome.
   template <class F>
   auto bind(op::scan_t, F&& f) {
     return install<op::scan_t>(detail::Silent{}, std::forward<F>(f));
@@ -265,19 +281,21 @@ class table {
       throw std::logic_error("a frozen table has no mutable owners");
     return ikea::ht::routing<Key>(team.store);
   }
-  /// At a synchronized boundary replace a drained, settled mutable team
-  /// with direct readers. A busy table returns false. Worker zero retires
-  /// any detached transport incrementally through progress or maintain.
-  /// No entries are copied. Allocation failure leaves the table unchanged.
+  /// At a synchronized boundary replace mutable owners with independent
+  /// readers. Returns false if sessions or maintenance remain. Finish all
+  /// producers and drive maintain on every owner until settled() first.
+  /// Worker zero retires the detached transport through progress or maintain.
+  /// Entries stay in place. Allocation failure leaves the table unchanged.
   /// Zero readers throws std::invalid_argument. Repeating freeze succeeds
   /// only with the same reader count.
   [[nodiscard]] bool freeze(unsigned readers = 1) { return team.freeze(readers); }
-  /// Replace frozen readers with mutable owners. Finish all handles,
+  /// Replace frozen readers with mutable owners. Finish all sessions,
   /// synchronize all drivers and retire any detached transport first
   /// (maintain on worker zero). Returns false if the table is mutable,
   /// busy or writers exceeds max_shards(). Entries stay in place.
-  /// Recapture routing() and drive every owner after success. Invalid
-  /// counts and allocation errors behave as for resize_shards().
+  /// Recapture routing() and drive every owner after success. Zero
+  /// writers throws std::invalid_argument. A transport over budget throws
+  /// std::length_error. Allocation failure leaves the table frozen.
   [[nodiscard]] bool unfreeze(unsigned writers = 1) { return team.install_writers(writers, true); }
   /// Geometric limit on mutable owners at a synchronized boundary, including
   /// any migrating source. The transport budget can impose a tighter limit.
@@ -309,21 +327,23 @@ class table {
   }
   /// Allocate a session on this producer. It calls finish(completion) once
   /// from progress after close and final delivery. The callable must be
-  /// noexcept. A bad worker index throws std::out_of_range. Allocation or
-  /// construction of the callable can throw. Destroying an unused open
-  /// handle discards the callback.
+  /// noexcept. Keep its references alive through notification. A bad index
+  /// throws std::out_of_range. Allocation or construction of the callable
+  /// can throw. Destroying an unused open handle discards the callback.
   template <class F>
   handle<Key, Value> prepare(unsigned index, F&& finish) {
     static_assert(std::is_nothrow_invocable_v<std::decay_t<F>&, completion>,
                   "completion must accept ikea::ht::completion and be noexcept");
     return start<detail::Listener<std::decay_t<F>>>(index, std::forward<F>(finish));
   }
-  /// On a team, serve at most one incoming wave and one reply or grouped
-  /// delivery. A local worker can run a queued tail and one scan fragment.
-  /// Both paths finish at most one closed session. Callbacks run here on
-  /// the producer's driver. Return whether this call did work. False can
-  /// mean waiting for a peer. Drive every mutable worker until all producers
-  /// have stopped submitting and pending() is zero.
+  /// Advance this worker. False means this call did no work. A peer can
+  /// still need service. Drive every mutable worker until all producers
+  /// have finished submitting and pending() is zero. A frozen reader can
+  /// stop when its own handles are done.
+  ///
+  /// Serve at most one incoming wave and one reply or grouped delivery.
+  /// A local worker can run a queued tail and one scan fragment. Both
+  /// paths finish at most one closed session on its producer's driver.
   /// An invalid worker or reentrant call terminates.
   bool progress(unsigned worker = 0) noexcept { return team.progress(worker); }
   /// Assist a bounded amount of storage work on this worker. Returns
@@ -334,8 +354,9 @@ class table {
   /// At a quiescent boundary, check for unfinished storage work.
   /// Completion of every session does not imply settlement.
   bool settled() const noexcept { return team.settled(); }
-  /// All open or completing sessions. Coordinate producer startup before using
-  /// zero as a team exit condition. A frozen reader can finish independently.
+  /// Count open and completing sessions, including unused open handles.
+  /// A zero count can precede another producer's first submission. Use it
+  /// as a team exit condition only after all producers have closed.
   std::size_t pending() const noexcept {
     return team.store.sessions.load(std::memory_order_acquire);
   }

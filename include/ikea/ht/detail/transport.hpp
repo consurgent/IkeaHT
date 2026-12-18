@@ -33,7 +33,7 @@ class Port {
     unsigned count = 0, done = 0;
     Fragment fragment = Fragment::last;
     bool grouped = false;
-    index_type index = 0;
+    index_type index = 0;  // A scan has one index for all its fragments.
     std::exception_ptr error;
     Word *codes, *values;
     index_type* positions;
@@ -97,6 +97,12 @@ class Port {
   // A scan reuses the head credit for each fragment. Neither end
   // advances its cursor until the final reply has passed that end.
   void fragment(Receiver& lane, Box& b, Owner& owner) noexcept {
+    if (b.fragment == Fragment::stop) {
+      owner.end_scan();
+      b.fragment = Fragment::last;
+      b.done = 0;
+      return;
+    }
     if (b.fragment != Fragment::more)
       lane.cursor = owner.begin_scan();
     auto rows = b.wave(0, std::min(capacity, probe_width));
@@ -141,14 +147,13 @@ class Port {
       if (b.op->reply == Reply::scan) {
         b.op->deliver(b.wave(0, b.done), b.index);
         if (b.fragment == Fragment::more) {
+          // Reuse the head credit for resumption or cursor release.
+          if (s.stopping)
+            b.fragment = Fragment::stop;
           b.signal.store(Signal::published, std::memory_order_release);
           return true;
         }
-        s.interrupted |= b.fragment == Fragment::interrupted;
-        if (!--s.scanning) {
-          state.scan_interrupted |= s.interrupted;
-          state.processed += !s.interrupted;
-        }
+        s.end_partition(b.fragment == Fragment::interrupted);
       } else if (b.grouped) {
         // Only nonthrowing reads are reducible. The frame takes
         // responsibility for accounting and the user callback.
@@ -310,19 +315,22 @@ class Port {
     // there, even when one box completed several frames.
     return replies.deliver() || deliver() || work;
   }
-  void scan(Command& cmd, index_type index, Owner& owner) noexcept {
+  void scan(Command& cmd, index_type index, Owner& owner, scan_scope scope) noexcept {
     if (current)
       seal();
     auto& s = cmd.session;
     unsigned idle = 0;
-    while (s.scanning)
+    while (s.scan_parts)
       wait_turn(owner, idle);
-    s.interrupted = false;
-    s.scanning = placement.workers;
-    for (unsigned i = 0; i < placement.workers; ++i) {
+    // Even a partition scan goes through the self lane, behind any
+    // queued edits. Claiming a credit can advance earlier replies.
+    bool local = scope == scan_scope::partition;
+    unsigned first = local ? self : 0;
+    unsigned end = local ? self + 1 : placement.workers;
+    s.begin_scan(end - first);
+    for (unsigned i = first; i < end; ++i) {
       auto& lane = send[i];
-      auto& b = claim(lane, cmd, &owner);
-      b.index = index;
+      claim(lane, cmd, &owner).index = index;
       publish(lane);
     }
   }

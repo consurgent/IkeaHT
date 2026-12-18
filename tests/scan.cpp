@@ -1,6 +1,7 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <ikea/ht.hpp>
 #include <numeric>
 #include <stdexcept>
@@ -209,6 +210,199 @@ void team_interruption() {
   CHECK(t.freeze());
 }
 
+// A producer may receive an interruption and a requested stop in
+// either order. The interrupted owner must run after it has yielded.
+// The other owner keeps a healthy cursor and supplies the stopping row.
+void stop_and_interrupt(unsigned stop_after) {
+  constexpr unsigned n = 8192;
+  ht::table<unsigned> t(
+      {.initial_capacity = 48000, .seed = 143, .probe_width = 1, .box_capacity = 1, .credits = 2});
+  std::vector<unsigned> keys(n);
+  std::iota(keys.begin(), keys.end(), 0);
+  auto fill = t.prepare();
+  fill.bind(ht::op::set)(keys);
+  fill.close();
+  while (t.pending())
+    t.progress();
+  CHECK(fill.outcome() && t.resize_shards(2));
+  auto route = t.routing();
+  auto h = t.prepare();
+  auto writer = t.prepare(1);
+  auto erase = writer.bind(ht::op::erase);
+  auto restore = h.bind(ht::op::set);
+  unsigned victim = n, visits = 0, healthy = 0;
+  bool stopped = false;
+  std::vector<bool> seen(n);
+  auto scan = h.bind(ht::op::scan, [&](auto row) {
+    if (row.index == 2) {
+      CHECK(row.key < n && !seen[row.key]);
+      seen[row.key] = true;
+    } else {
+      CHECK(row.index == 0 && !stopped);
+      ++visits;
+      if (route(row.key))
+        victim = row.key;
+      else if (victim != n && ++healthy == stop_after) {
+        stopped = true;
+        return ht::scan_action::stop;
+      }
+    }
+    return ht::scan_action::next;
+  });
+  CHECK(scan() == 0);
+  for (unsigned turns = 0; turns < 100; ++turns) {
+    if (victim != n)
+      break;
+    t.progress(1);
+    t.progress(0);
+  }
+  CHECK(victim < n);
+  // The full one-row wave edits owner 1 before its next fragment.
+  erase(victim);
+  writer.close();
+  for (unsigned turns = 0; !writer.done(); ++turns) {
+    CHECK(turns < 100);
+    t.progress(1);
+  }
+  CHECK(writer.outcome());
+  for (unsigned turns = 0;; ++turns) {
+    CHECK(turns < 100);
+    bool work = t.progress(0);
+    if (!t.progress(1) && !work)
+      break;
+  }
+  CHECK(stopped && restore(victim) == 1 && scan() == 2);
+  h.close();
+  while (t.pending()) {
+    t.progress(0);
+    t.progress(1);
+  }
+  const auto& c = h.outcome();
+  CHECK(!c && c.scan_stopped && c.scan_interrupted);
+  CHECK(c.submitted == 3 && c.processed == 2 && c.delivered == visits + n);
+  CHECK(std::ranges::all_of(seen, [](bool hit) { return hit; }));
+  CHECK(t.freeze());
+}
+
+void stop(unsigned workers, bool frozen) {
+  T t({.initial_capacity = 68000, .seed = 99, .probe_width = 23, .box_capacity = 7, .credits = 2});
+  constexpr unsigned size = 2337;
+  auto fill = t.prepare();
+  auto set = fill.bind(ht::op::set);
+  for (unsigned i = 0; i < size; ++i)
+    set(i, i % 13);
+  fill.close();
+  while (t.pending())
+    t.progress();
+  while (t.maintain()) {}
+  CHECK(frozen ? t.freeze(workers) : t.resize_shards(workers));
+  auto drain = [&] {
+    for (unsigned turn = 0; t.pending(); ++turn) {
+      CHECK(turn < 3000);
+      for (unsigned i = 0; i < workers; ++i)
+        t.progress(i);
+    }
+  };
+  // Stop in the middle of a fragment, at a boundary and on the last
+  // callback. A throw counts as a delivery and cannot be masked by stop.
+  for (unsigned limit : {1u, 3u, 7u, 23u, size, size + 1}) {
+    unsigned seen = 0;
+    auto h = t.prepare();
+    h.bind(ht::op::scan, [&](auto row) {
+      CHECK(row.index == 0 && row.value == row.key % 13 && row.found);
+      if (++seen == limit) {
+        h.close();
+        return ht::scan_action::stop;
+      }
+      if (limit == 3 && seen == 2)
+        throw 1;
+      return ht::scan_action::next;
+    })();
+    h.close();
+    drain();
+    auto end = h.outcome();
+    CHECK(end.scan_stopped == (limit <= size) && !end.scan_interrupted);
+    CHECK(end.submitted == 1 && end.processed == 1 && end.delivered == seen);
+    CHECK(seen == std::min(limit, size));
+    CHECK(bool(end.callback_error) == (limit == 3) && bool(end) == (limit != 3));
+  }
+  auto h = t.prepare();
+  unsigned seen = 0;
+  auto scan = h.bind(ht::op::scan, [&](auto row) {
+    ++seen;
+    if (!row.index)
+      return ht::scan_action::stop;
+    CHECK(row.index == 2);
+    return ht::scan_action::next;
+  });
+  scan();
+  // With a single thread emulating the team, run the peers before
+  // submitting a second scan that could wait for their credits.
+  if (!frozen && workers > 1)
+    for (bool work = true; work;) {
+      work = false;
+      for (unsigned i = 0; i < workers; ++i)
+        work |= t.progress(i);
+    }
+  h.bind(ht::op::get, [](auto row) { CHECK(row.found && row.index == 1 && row.value == 9); })(9);
+  scan();
+  h.close();
+  drain();
+  auto end = h.outcome();
+  CHECK(end && end.scan_stopped && end.processed == 3 && end.delivered == size + 2);
+  CHECK(seen == size + 1);
+}
+
+// A partition is one worker's output. During migration the same worker
+// must cover both generations, even after a team change.
+void partitions() {
+  using ht::detail::Layout;
+  constexpr unsigned n = 4 * Layout::regular * Layout::target + 1;
+  ht::table<unsigned> t({.initial_capacity = n - 1,
+                         .seed = 167,
+                         .probe_width = 23,
+                         .box_capacity = 19,
+                         .credits = 2});
+  std::vector<unsigned> keys(n);
+  std::iota(keys.begin(), keys.end(), 0);
+  auto fill = t.prepare();
+  fill.bind(ht::op::set)(keys);
+  fill.close();
+  while (t.pending())
+    t.progress();
+  CHECK(fill.outcome() && t.stats().migrating && t.resize_shards(3));
+  auto route = t.routing();
+  auto check = [&] {
+    std::vector<unsigned> visits(n);
+    for (unsigned w = 0; w < t.workers(); ++w) {
+      auto h = t.prepare(w, [](auto c) noexcept { CHECK(c && c.processed == 1); });
+      auto scan = h.bind(ht::op::scan, [&, w](auto row) {
+        CHECK(!row.index && row.found && row.key < n);
+        CHECK(t.frozen() || route(row.key) == w);
+        CHECK(++visits[row.key] == 1);
+      });
+      CHECK(!scan(ht::scan_scope::partition));
+      h.close();
+    }
+    while (t.pending())
+      for (unsigned i = 0; i < t.workers(); ++i)
+        t.progress(i);
+    CHECK(std::count(visits.begin(), visits.end(), 1u) == n);
+  };
+  check();
+  for (unsigned i = 0; i < t.workers(); ++i)
+    while (t.maintain(i)) {}
+  CHECK(t.freeze(7));  // More readers than regions. Some partitions are empty.
+  check();
+  auto h = t.prepare(6);
+  auto all = h.bind(ht::op::scan, [](auto row) { CHECK(row.found); });
+  all();
+  h.close();
+  while (!h.done())
+    t.progress(6);
+  CHECK(h.outcome() && h.outcome().delivered == n);
+}
+
 int main() {
   walk(0, 3, true);
   walk(20, 1, false);
@@ -219,4 +413,10 @@ int main() {
   interleaved(false);
   interleaved(true);
   team_interruption();
+  stop_and_interrupt(1);
+  stop_and_interrupt(3);
+  partitions();
+  stop(1, false);
+  stop(2, false);
+  stop(3, true);
 }

@@ -19,12 +19,13 @@ struct config {
   /// Public placement seed. Zero selects a fresh seed. A fixed seed
   /// does not specify overflow order, callback order or scan order.
   std::uint64_t seed = 0;
-  /// Maximum probes per execution wave, 1 to 256. Submit any number of rows.
+  /// Maximum probes per execution wave, 1 to 256. A span can be much larger.
   unsigned probe_width = 256;
   /// Mutable owners, at least one. The application drives each exclusively.
   /// One worker executes locally and allocates no transport.
   unsigned workers = 1;
-  /// Requests per shared-memory box, 1 to 256, independent of probe_width.
+  /// Requests per shared-memory box, 1 to 256. An owner consumes a box
+  /// in waves of at most probe_width. Local execution needs no boxes.
   unsigned box_capacity = 128;
   /// Boxes per producer and owner pair. At least two are required.
   unsigned credits = 4;
@@ -67,6 +68,9 @@ struct completion {
   /// A scan lost its cursor to an edit or generation change. The rows
   /// already delivered may be incomplete. Discard them for an exact retry.
   bool scan_interrupted = false;
+  /// A scan visitor returned scan_action::stop. The request counts as
+  /// processed unless a cursor also reported interruption.
+  bool scan_stopped = false;
   /// First rejection, if any. Rejected calls consume no indices.
   rejection submission_error = rejection::none;
   /// True when all submissions and requests succeeded and no visitor threw.
@@ -160,9 +164,10 @@ struct statistics {
 namespace op {
 /// Tag type of get.
 struct get_t {};
-/// Bind with a result visitor. Submit keys to read membership and, for
-/// maps, the value. The visitor runs for misses too. Use result.index
-/// to place each answer in the original sequence.
+/// Bind with a result visitor, then submit keys individually or as a span.
+/// The visitor runs for misses too. Check result.found before using a map
+/// value. Answers can arrive out of order, even during submission. Use
+/// result.index to place them in the original sequence.
 inline constexpr get_t get{};
 
 /// Tag type of set.
@@ -194,11 +199,28 @@ inline constexpr erase_t erase{};
 
 /// Tag type of scan.
 struct scan_t {};
-/// Bind a result visitor and call the binding with no arguments. All
-/// entries share one submission index. Check the outcome for interruption
-/// before using the rows.
+/// Bind a visitor returning void or scan_action. Call the binding with
+/// no arguments for the whole table. To divide a stable table, finish
+/// every producer's edits and submit scan_scope::partition on each worker.
+/// A stop affects just this request. Check the outcome for interruption.
 inline constexpr scan_t scan{};
 }  // namespace op
+
+/// Which rows to visit. After all producers finish their edits, one
+/// complete partition scan per worker covers each entry exactly once.
+/// Keep the table unchanged until all scans finish.
+enum class scan_scope {
+  all,        ///< Deliver the entire table to the submitting worker.
+  partition,  ///< Deliver only this worker's share. It can be empty.
+};
+
+/// A scan visitor can return next or stop. Stop ends just this request
+/// successfully. An interruption on another owner still fails the scan.
+/// A void visitor continues automatically.
+enum class scan_action {
+  next,  ///< Continue this scan.
+  stop,  ///< This is the last callback for this scan. Later requests still run.
+};
 
 /// Optional decision returned by a map modifier or combiner.
 enum class modify_action {
