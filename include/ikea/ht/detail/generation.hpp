@@ -67,6 +67,13 @@ class Generation {
   const Word salt;
   Census keys, values;
   std::atomic<size_t> population = 0;
+
+ private:
+  // Every owner updates the population. Keep it off the line with the
+  // addresses that each of them needs on every wave.
+  [[maybe_unused]] byte apart[64 - sizeof(population)];
+
+ public:
   std::unique_ptr<Generation> source;
 
   // Apply net changes once per turn, including a committed prefix on

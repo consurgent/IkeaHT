@@ -8,11 +8,13 @@
 #include <cassert>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #ifndef __wasm__
 #include <thread>
 #endif
 
 #include "../types.hpp"
+#include "execute.hpp"
 #include "layout.hpp"
 #include "owner.hpp"
 #include "reduction.hpp"
@@ -21,13 +23,15 @@
 #include "word.hpp"
 
 namespace ikea::ht::detail {
-// A lane has exactly one producer and one owner. Only the signal is
-// shared while a box is in flight. Its payload, command and accounting
+// A lane has exactly one producer and one owner. Only the published flag
+// is shared while a box is in flight. Its payload, command and accounting
 // cross together in both directions. The producer owns the backing arrays.
+//
+// Workers can sit on different dies or sockets. Keep a line with one
+// writer at a time, and don't let two workers write to the same line.
 class Port {
-  enum class Signal : uint8_t { free, published, replied };
   struct alignas(64) Box {
-    std::atomic<Signal> signal{Signal::free};
+    std::atomic<bool> published{false};
     Command* op = nullptr;
     unsigned count = 0, done = 0;
     Fragment fragment = Fragment::last;
@@ -52,10 +56,22 @@ class Port {
     }
   };
 
+  // Each column of a box starts on a cache line of its own.
+  struct alignas(64) Line {
+    byte bytes[64];
+  };
+  static constexpr size_t lines(size_t bytes) { return (bytes + 63) / 64; }
+  static constexpr size_t payload(unsigned rows) {
+    return 2 * lines(rows * sizeof(Word)) + lines(rows);
+  }
+
   struct Sender {
     Box* slots;
     Box* partial = nullptr;
     unsigned write = 0, read = 0, claimed = 0;
+    // The peer polls its next box while this side still fills it. Count
+    // rows here, and write to the polled cache line once per packet.
+    unsigned rows = 0;
   };
   struct Receiver {
     Box* slots;
@@ -67,29 +83,38 @@ class Port {
   std::unique_ptr<Sender[]> send;
   std::unique_ptr<Receiver[]> receive;
   std::unique_ptr<Box[]> boxes;
-  std::unique_ptr<Word[]> data;
+  std::unique_ptr<Line[]> data;
   std::unique_ptr<index_type[]> indices;
-  std::unique_ptr<uint8_t[]> answers;
   unsigned incoming = 0, outgoing = 0, full = 0;
   Replies replies;
   Command* current = nullptr;
+
+  // The lines that this side is about to fill are still in its peer's
+  // cache. Stores complete in order, so each would wait for the transfer
+  // before it. Request the whole column first and the transfers overlap.
+  static void acquire(const Word* column, unsigned rows) noexcept {
+    for (unsigned i = 0; i < rows; i += sizeof(Line) / sizeof(Word))
+      prefetch_write(column + i);
+  }
 
   static void advance(unsigned& i, unsigned n) noexcept {
     if (++i == n)
       i = 0;
   }
 
-  void publish(Sender& lane) noexcept {
-    auto& box = *lane.partial;
-    lane.partial = nullptr;
+  void publish(Sender& lane, Command& cmd) noexcept {
+    auto& box = *std::exchange(lane.partial, nullptr);
+    box.op = &cmd;
+    box.count = std::exchange(lane.rows, 0u);
+    box.done = 0;
     advance(lane.write, depth);
     ++sent;
-    box.signal.store(Signal::published, std::memory_order_release);
+    box.published.store(true, std::memory_order_release);
   }
   void seal() noexcept {
     for (unsigned i = 0; i < placement.workers; ++i)
       if (send[i].partial)
-        publish(send[i]);
+        publish(send[i], *current);
     current = nullptr;
   }
 
@@ -114,12 +139,14 @@ class Port {
       auto& lane = receive[incoming];
       advance(incoming, placement.workers);
       auto& b = lane.slots[lane.read];
-      if (b.signal.load(std::memory_order_acquire) != Signal::published)
+      if (!b.published.load(std::memory_order_acquire))
         continue;
       if (b.op->reply == Reply::scan) {
         fragment(lane, b, owner);
       } else {
         unsigned n = std::min(probe_width, b.count - b.done);
+        if (b.op->reply != Reply::receipt)
+          acquire(b.values + b.done, n);
         b.op->execute(owner, b.wave(b.done, n), b.failures);
         b.done += n;
         owner.assist(n);
@@ -128,7 +155,7 @@ class Port {
       }
       if (b.fragment != Fragment::more)
         advance(lane.read, depth);
-      b.signal.store(Signal::replied, std::memory_order_release);
+      b.published.store(false, std::memory_order_release);
       return true;
     }
     return false;
@@ -139,7 +166,9 @@ class Port {
       auto& lane = send[outgoing];
       advance(outgoing, placement.workers);
       auto& b = lane.slots[lane.read];
-      if (b.signal.load(std::memory_order_acquire) != Signal::replied)
+      // Only a claimed box beyond the partial one can hold a reply.
+      if (lane.claimed == unsigned(lane.partial != nullptr) ||
+          b.published.load(std::memory_order_acquire))
         continue;
       auto& s = b.op->session;
       if (b.op->reply == Reply::scan) {
@@ -148,7 +177,7 @@ class Port {
           // Reuse the head credit for resumption or cursor release.
           if (s.stopping)
             b.fragment = Fragment::stop;
-          b.signal.store(Signal::published, std::memory_order_release);
+          b.published.store(true, std::memory_order_release);
           return true;
         }
         s.end_partition(b.fragment == Fragment::interrupted);
@@ -170,6 +199,7 @@ class Port {
             b.op->deliver(rows, 0, b.positions + begin);
           begin += n;
         }
+        b.grouped = false;
       } else if (b.failures.count)
         b.op->settle(b.wave(0, b.done), 0, b.positions, b.failures);
       else
@@ -178,7 +208,6 @@ class Port {
       if (lane.claimed-- == depth)
         --full;
       advance(lane.read, depth);
-      b.signal.store(Signal::free, std::memory_order_relaxed);
       return true;
     }
     return false;
@@ -210,18 +239,18 @@ class Port {
     }
     if (++lane.claimed == depth)
       ++full;
-    assert(b.signal.load(std::memory_order_relaxed) == Signal::free);
-    b.op = &cmd;
-    b.done = b.count = 0;
-    b.grouped = false;
+    assert(!b.published.load(std::memory_order_relaxed));
     ++cmd.session.outstanding;
+    acquire(b.codes, capacity);
+    if (cmd.takes_values)
+      acquire(b.values, capacity);
     lane.partial = &b;
     return b;
   }
 
   static constexpr size_t ends = sizeof(Sender) + sizeof(Receiver);
   static constexpr size_t box_bytes(unsigned rows) {
-    return sizeof(Box) + rows * (2 * sizeof(Word) + sizeof(index_type) + sizeof(uint8_t));
+    return sizeof(Box) + payload(rows) * sizeof(Line) + rows * sizeof(index_type);
   }
   static size_t fixed_bytes(unsigned n, unsigned rows, unsigned credits) {
     return sizeof(Port) + n * (ends + credits * box_bytes(rows));
@@ -255,19 +284,19 @@ class Port {
         send(new Sender[a.workers]),
         receive(new Receiver[a.workers]),
         boxes(new Box[size_t(a.workers) * depth]),
-        data(new Word[size_t(a.workers) * depth * capacity * 2]),
+        data(new Line[size_t(a.workers) * depth * payload(rows)]),
         indices(new index_type[size_t(a.workers) * depth * capacity]),
-        answers(new uint8_t[size_t(a.workers) * depth * capacity]),
         replies(spare) {
     for (unsigned i = 0; i < a.workers; ++i) {
       send[i].slots = boxes.get() + size_t(i) * depth;
       for (unsigned j = 0; j < depth; ++j) {
         auto& b = send[i].slots[j];
-        size_t k = (size_t(i) * depth + j) * capacity;
-        b.codes = data.get() + 2 * k;
-        b.values = b.codes + capacity;
-        b.positions = indices.get() + k;
-        b.found = answers.get() + k;
+        const size_t k = size_t(i) * depth + j, column = lines(capacity * sizeof(Word));
+        auto* first = data.get() + k * payload(capacity);
+        b.codes = reinterpret_cast<Word*>(first);
+        b.values = reinterpret_cast<Word*>(first + column);
+        b.found = reinterpret_cast<uint8_t*>(first + 2 * column);
+        b.positions = indices.get() + k * capacity;
       }
     }
   }
@@ -325,7 +354,7 @@ class Port {
     for (unsigned i = first; i < end; ++i) {
       auto& lane = send[i];
       claim(lane, cmd, &owner).index = index;
-      publish(lane);
+      publish(lane, cmd);
     }
   }
   bool reduce(Command& cmd, index_type base, unsigned total, ReadGroup& group, unsigned n,
@@ -346,7 +375,7 @@ class Port {
     for (unsigned i = 0; i < w.size; ++i) {
       auto& lane = send[placement.owner(w.codes[i])];
       auto& b = lane.partial ? *lane.partial : claim(lane, cmd, owner);
-      auto j = b.count++;
+      auto j = lane.rows++;
       if (grouped)
         b.mark(j);
       b.codes[j] = w.codes[i];
@@ -354,8 +383,8 @@ class Port {
         b.values[j] = w.values[i];
       if (indexed)
         b.positions[j] = base + i;
-      if (b.count == capacity) {
-        publish(lane);
+      if (lane.rows == capacity) {
+        publish(lane, cmd);
         if (owner)
           service(*owner);
       }
