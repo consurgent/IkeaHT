@@ -204,7 +204,7 @@ class Generation {
   bool retired(unsigned i) const {
     return ranges[i].returned_ctrl == layout.buckets * sizeof(Ctrl);
   }
-  void move(unsigned i, Generation& dst, Overflow::Work& work, unsigned budget);
+  void move(unsigned i, Generation& dst, Overflow::Work& work, int budget);
 
   unsigned occupied(unsigned bucket) const { return ~ctrl[bucket].vacant(); }
   Decoder decoder(unsigned region, unsigned bucket) const {
@@ -275,7 +275,7 @@ class Generation {
 
   // Commit only after the last operation that can fail. The previous
   // location stays authoritative through any back-yard allocation.
-  void write(Probe p, Word code, Position pos, Word value, Overflow::Work& work) {
+  void write(const Probe& p, Word code, const Position& pos, Word value, Overflow::Work& work) {
     if (pos.back) {
       // An aligned field and every wider interval contain whole
       // field-sized blocks. A hot counter inside one block cannot
@@ -305,7 +305,10 @@ class Generation {
 // Assistance runs strictly between executor turns. Clear a source lane
 // only after publishing its exact destination. A failed insert leaves
 // that lane live and all earlier lanes absent, which is the retry log.
-inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, unsigned budget) {
+//
+// The budget counts records. An empty bucket costs one, so a generation
+// repacked early moves in a few waves, however large its reservation.
+inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, int budget) {
   auto& r = ranges[i];
   const unsigned n = layout.buckets;
   const unsigned first = i * n;
@@ -332,8 +335,9 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
   };
   bool compatible = layout.half() != dst.layout.half() && layout.shift == dst.layout.shift &&
                     packing == dst.packing;
-  while (r.prefix < n && budget) {
+  while (r.prefix < n && budget > 0) {
     unsigned b = first + r.prefix;
+    budget -= 1 + std::popcount(occupied(b));
     r.open = true;
     if (compatible) {
       auto moved = split(i, b, dst);
@@ -348,7 +352,6 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
     }
     ++r.prefix;
     r.open = false;
-    --budget;
   }
   size_t stride = Layout::lanes * packing.stride;
   size_t base = size_t(first) * stride + i * guard;
@@ -360,7 +363,7 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
   // New writes now all target the destination. The source yard has
   // stable indices and can only lose records. Releases need no back
   // lookup once its last live tag has been removed.
-  while (r.spill < r.back.group_count() && budget) {
+  while (r.spill < r.back.group_count() && budget > 0) {
     for (auto m = r.back.occupied(r.spill); m; m &= m - 1) {
       auto e = r.back.entry(r.spill, std::countr_zero(m));
       auto x = *e.record;
@@ -368,7 +371,7 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
       erase(probe(x.code), x.code, {Position::absent, e});
     }
     ++r.spill;
-    --budget;
+    budget -= Layout::target;
   }
   if (r.back.size() || base + r.returned_slots < end)
     return;

@@ -154,7 +154,7 @@ class Owner {
     bool work = rehashes.step(store.salt, 8);
     if (source) {
       if (!source->retired(region))
-        source->move(region, *active, rehashes, groups);
+        source->move(region, *active, rehashes, int(groups * Layout::target));
       if (source->retired(region)) {
         region = stripes.next(region);
         if (region >= source->layout.regions) {
@@ -258,7 +258,7 @@ class Owner {
       return false;
     // At 26 entries per bucket, 32 groups per wave barely keep up
     // with insertion on the shorter growth interval. Move ahead of
-    // demand. Even at 13 bytes per slot 128 buckets fit one release.
+    // demand, by the records in up to 128 full buckets.
     try {
       return advance(n ? (n + 1) / 2 : idle_groups);
     } catch (...) {

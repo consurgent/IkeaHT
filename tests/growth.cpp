@@ -97,6 +97,38 @@ void growing() {
   }
 }
 
+// A sparse generation has little to move, however many buckets it has.
+// Fields that prove too narrow at the start must not slow the whole build.
+void early() {
+  constexpr unsigned n = 400000, wave = 256;
+  T t({.initial_capacity = n, .seed = 53});
+  std::vector<Word> keys(wave), values(wave);
+  unsigned rows = 0, moving = 0;
+  while (rows < n / 4) {
+    for (unsigned i = 0; i < wave; ++i, ++rows) {
+      keys[i] = rows;
+      values[i] = rows < 2 * wave ? 1 : Word(1) << 40 | rows;
+    }
+    auto h = t.prepare([](auto c) noexcept { CHECK(c); });
+    h.bind(ht::op::set)(keys, values);
+    h.close();
+    drain(t);
+    moving += !t.settled();
+  }
+  auto s = t.stats();
+  CHECK(s.value_bytes > 1 && s.value_outliers <= rows / 24);
+  // One wave moves the records of a whole region.
+  CHECK(t.settled() && moving && moving <= 2 * s.regions);
+  auto h = t.prepare([](auto c) noexcept { CHECK(c && c.delivered == n / 4); });
+  auto get = h.bind(ht::op::get, [](auto r) {
+    CHECK(r.found && r.value == (r.key < 2 * wave ? 1 : Word(1) << 40 | r.key));
+  });
+  for (Word k = 0; k < n / 4; ++k)
+    get(k);
+  h.close();
+  drain(t);
+}
+
 void rare() {
   T t({.seed = 881});
   std::vector<Word> keys(50000), v(keys.size(), 17);
@@ -167,6 +199,7 @@ void stopped_replacements(unsigned bit) {
 }
 int main() {
   growing();
+  early();
   rare();
   stopped_replacements(17);
   stopped_replacements(23);

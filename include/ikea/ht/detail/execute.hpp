@@ -196,7 +196,7 @@ struct Exact {
   Failures& failures;
   Wave w;
 
-  [[gnu::noinline]] bool write(Generation& g, Probe p, unsigned i, Position pos,
+  [[gnu::noinline]] bool write(Generation& g, const Probe& p, unsigned i, const Position& pos,
                                Word value) const noexcept {
     try {
       g.write(p, w.codes[i], pos, value, work);

@@ -80,9 +80,9 @@ class Pages {
     return false;
   }
 
-  // Consume up to one chunk of dead bytes in [cursor,end). Leave both
-  // shared edge pages intact. The cursor always stops at a page boundary
-  // unless the entire range is finished.
+  // Release the dead bytes in [cursor,end), or wait for a whole quantum
+  // if more will follow. Leave both shared edge pages intact. The cursor
+  // stops at a page boundary unless the entire range is finished.
   size_t discard(size_t cursor, size_t end, bool finish) noexcept {
     assert(cursor <= end && end <= bytes);
 #if defined(MAP_ANONYMOUS) && defined(MADV_DONTNEED) && !defined(__wasm__)
@@ -95,9 +95,8 @@ class Pages {
           return finish ? end : cursor;
         if (!finish && to - from < quantum)
           return cursor;
-        size_t n = std::min(to - from, quantum);
-        madvise(reinterpret_cast<byte*>(first) + from, n, MADV_DONTNEED);
-        return finish && n == to - from ? end : from + n;
+        madvise(reinterpret_cast<byte*>(first) + from, to - from, MADV_DONTNEED);
+        return finish ? end : to;
       }
     }
 #else
