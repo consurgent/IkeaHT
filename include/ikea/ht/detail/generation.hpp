@@ -277,19 +277,20 @@ class Generation {
       }
   }
 
+  // A back record holds any value, so replacing one cannot fail.
+  void amend(Record& back, Word value) noexcept {
+    // An aligned field and every wider interval contain whole
+    // field-sized blocks. A hot counter inside one block cannot
+    // change its census bin. The extremes only guide future packing.
+    auto f = packing.value;
+    if ((f.base & f.mask) || (back.value ^ value) > f.mask)
+      values.change(f, back.value, value);
+    back.value = value;
+  }
+
   // Commit only after the last operation that can fail. The previous
   // location stays authoritative through any back-yard allocation.
   void write(const Probe& p, Word code, const Position& pos, Word value, Overflow::Work& work) {
-    if (pos.back) {
-      // An aligned field and every wider interval contain whole
-      // field-sized blocks. A hot counter inside one block cannot
-      // change its census bin. The extremes only guide future packing.
-      auto f = packing.value;
-      if ((f.base & f.mask) || (pos.back->value ^ value) > f.mask)
-        values.change(f, pos.back->value, value);
-      pos.back->value = value;
-      return;
-    }
     if (pos.found()) {
       if (packing.value.fits(value)) {
         packing.update(p.slot(pos.lane, packing), value);

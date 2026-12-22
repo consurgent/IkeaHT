@@ -232,6 +232,8 @@ struct Exact {
     w.answer(i, before);
     if (!after.found)
       here.erase(p, code, pos);
+    else if (pos.back)
+      return g.amend(*pos.back.record, after.value);
     else if (!write(g, p, i, pos, after.value))
       return;
     here.net += int(after.found) - int(pos.found());
@@ -348,46 +350,49 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
     x = (x + 0x6060606060606060) & 0x8080808080808080;
     absent[i / 64] |= (x * 0x0002040810204081 >> 56) << (i % 64);
   }
-  auto rows = [&](unsigned base) { return ones(std::min(64u, w.size - base)); };
-  for (unsigned base = first / 64 * 64; base < w.size; base += 64)
-    for (auto m = absent[base / 64] & rows(base); m; m &= m - 1) {
-      const unsigned i = base + first_bit(m), lane = predicted[i] % Layout::lanes;
-      auto& here = changes[from(i)];
-      auto& ctrl = *probes.ctrl[i];
-      auto q = probes.quotient[i];
-      const bool crossing = moving && roles[i] == Location::crossing;
-      if (unsigned(crossing) | ctrl.matches(q) | unsigned(ctrl.maybe(q))) {
-        exact.apply(here, crossing ? &changes[1] : nullptr, i, edit);
-        continue;
+  for (bool missing : {true, false})
+    for (unsigned base = first / 64 * 64; base < w.size; base += 64) {
+      Word m =
+          (missing ? absent[base / 64] : ~absent[base / 64]) & ones(std::min(64u, w.size - base));
+      if (base < first)
+        m &= ~ones(first - base);
+      for (; m; m &= m - 1) {
+        const unsigned i = base + first_bit(m), lane = predicted[i] % Layout::lanes;
+        auto& here = changes[from(i)];
+        auto& layout = format(i);
+        const bool crossing = moving && roles[i] == Location::crossing;
+        if (missing) {
+          auto& ctrl = *probes.ctrl[i];
+          auto q = probes.quotient[i];
+          if (!(unsigned(crossing) | ctrl.matches(q) | unsigned(ctrl.maybe(q)))) [[likely]] {
+            // Absence is established now. A preceding edit may still have
+            // claimed the selected lane, even for an unrelated key.
+            auto after = edit(i, {});
+            if constexpr (report)
+              w.answer(i, {});
+            if (!after.found)
+              continue;
+            auto suffix = q >> Layout::fp_bits;
+            if (unsigned(!ctrl.occupied(lane)) & layout.key.fits(suffix) &
+                layout.value.fits(after.value)) [[likely]] {
+              layout.write(probes.address[i], suffix, after.value);
+              ctrl.publish(lane, q);
+              ++here.net;
+            } else {
+              auto& g = here.generation;
+              here.net += exact.write(g, g.probe(w.codes[i]), i, {}, after.value);
+            }
+            continue;
+          }
+          // Sorted input repeats a new key within the wave. Its first
+          // row has just filled this slot.
+          predicted[i] = uint8_t(lane);
+        }
+        if (matches(i, layout)) [[likely]]
+          replace(i, layout);
+        else
+          exact.apply(here, crossing ? &changes[1] : nullptr, i, edit);
       }
-      // Absence is established now. A preceding edit may still have
-      // claimed the selected lane, even for an unrelated key.
-      auto after = edit(i, {});
-      if constexpr (report)
-        w.answer(i, {});
-      if (!after.found)
-        continue;
-      auto& layout = format(i);
-      auto suffix = q >> Layout::fp_bits;
-      if (unsigned(!ctrl.occupied(lane)) & layout.key.fits(suffix) & layout.value.fits(after.value))
-          [[likely]] {
-        layout.write(probes.address[i], suffix, after.value);
-        ctrl.publish(lane, q);
-        ++here.net;
-      } else {
-        auto& g = here.generation;
-        here.net += exact.write(g, g.probe(w.codes[i]), i, {}, after.value);
-      }
-    }
-  for (unsigned base = first / 64 * 64; base < w.size; base += 64)
-    for (auto m = ~absent[base / 64] & rows(base) & ~ones(base < first ? first - base : 0); m;
-         m &= m - 1) {
-      const unsigned i = base + first_bit(m);
-      auto& layout = format(i);
-      if (matches(i, layout)) [[likely]]
-        replace(i, layout);
-      else
-        exact.apply(changes[from(i)], nullptr, i, edit);
     }
   // A moving range can still have released pages or a second
   // authority. Never relocate keys while predictions remain live.
