@@ -10,14 +10,15 @@
 #endif
 
 #include "layout.hpp"
+#include "wave.hpp"
 #include "word.hpp"
 
 namespace ikea::ht::detail {
 struct Range {
   Word lo = ~Word{}, hi = 0;
-  void add(Word x) {
-    lo = std::min(lo, x);
-    hi = std::max(hi, x);
+  void add(Range r) {
+    lo = std::min(lo, r.lo);
+    hi = std::max(hi, r.hi);
   }
 };
 
@@ -88,19 +89,48 @@ struct Packing {
 
 // Only the initial field choice depends on the sample. Every subsequent
 // request must be representable, including the excluded extremes.
-inline Range sample(Words x) {
+[[gnu::noinline]] inline Range sample(Words x) {
   Range outer, inner;
   for (auto v : x) {
     inner.lo = std::min(inner.lo, std::max(v, outer.lo));
     inner.hi = std::max(inner.hi, std::min(v, outer.hi));
-    outer.add(v);
+    outer.add({v, v});
   }
   return x.size() >= 64 ? inner : outer;
 }
-inline Packing estimate(Layout layout, Words codes, Words values, bool map) {
-  auto r = sample(codes);
+// Row numbers and timestamps outgrow the range of their first wave. When
+// its first and last quarters do not overlap, assume that the same slope
+// holds for the given number of rows. A shuffled column has no trend.
+[[gnu::noinline]] inline Range trend(Words x, Word rows) {
+  const size_t n = x.size() / 4;
+  if (n < 16)
+    return {};
+  auto first = sample(x.first(n)), last = sample(x.last(n));
+  // At least half a wave separates the two samples.
+  const Word steps = rows / (2 * n) + 1;
+  auto reach = [&](Word gap, Word room) { return gap > room / steps ? room : gap * steps; };
+  if (first.hi < last.lo)
+    return {first.lo, last.lo + reach(last.lo - first.hi, ~last.lo)};
+  if (last.hi < first.lo)
+    return {last.hi - reach(first.lo - last.hi, last.hi), first.hi};
+  return {};
+}
+// Each of several workers sees its own share of the rows.
+inline Packing estimate(Layout layout, const Permutation& mix, unsigned workers, Words codes,
+                        Words values, bool map) {
+  const Word rows = Word(layout.groups()) * Layout::target / workers;
+  auto k = sample(codes), v = sample(values);
+  v.add(trend(values, rows));
+  Word keys[wave_limit];
+  for (size_t i = 0; i < codes.size(); ++i)
+    keys[i] = mix.key(codes[i]);
+  // Mixing scatters a trend but preserves the highest bit that varies.
+  if (auto t = trend({keys, codes.size()}, rows); t.lo < t.hi) {
+    const Word varying = ones(unsigned(std::bit_width(t.lo ^ t.hi)));
+    k.add({codes[0] & ~varying, codes[0] | varying});
+  }
   auto shift = layout.shift + Layout::fp_bits;
-  Field suffix = Field::pack({r.lo >> shift, r.hi >> shift});
-  return {suffix, Field::pack(sample(values), map ? 1 : 0)};
+  Field suffix = Field::pack({k.lo >> shift, k.hi >> shift});
+  return {suffix, Field::pack(v, map ? 1 : 0)};
 }
 }  // namespace ikea::ht::detail

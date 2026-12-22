@@ -96,7 +96,7 @@ class Store {
   void start(Words codes, Words values) {
     std::lock_guard lock(publication);
     if (!current) {
-      auto fmt = estimate(initial, codes, values, map);
+      auto fmt = estimate(initial, mix, placement.workers, codes, values, map);
       current = std::make_unique<Generation>(initial, fmt, salt);
       latest.store(current.get(), std::memory_order_release);
     }

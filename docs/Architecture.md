@@ -50,6 +50,11 @@ many live entries fall outside the packed range, the table can repack
 the front yard. Spare capacity, exceptions and transport all count
 toward [actual memory use](Reference.md#budgeting-memory).
 
+The first wave of edits sets both field widths. Row numbers and
+timestamps soon leave that range, so if the wave rises or falls steadily
+the table allows for the same slope up to its reservation. Any other
+wrong guess costs a repack. Early on there is little to move.
+
 ## Finding independent work
 
 Compressing the slots helps more of the index fit in cache. Large random

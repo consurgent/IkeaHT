@@ -1,6 +1,7 @@
 // Copyright 2026 Ashton Six
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <bit>
 #include <ikea/ht/detail/store.hpp>
 #include <random>
@@ -22,6 +23,44 @@ void nesting() {
       f = next;
     }
   }
+}
+
+// A field chosen from one wave has to hold a steady column to its end,
+// rising or falling, and spend nothing on one that was shuffled.
+void trends() {
+  constexpr unsigned wave = 256;
+  const Permutation mix(91);
+  std::mt19937_64 random(5);
+  for (unsigned workers : {1u, 3u})
+    for (Word step : {Word(1), Word(1000), Word(1) << 30}) {
+      const auto layout = Layout::reserve(300000, workers);
+      const Word rows = Word(layout.groups()) * Layout::target / workers, first = Word(1) << 60;
+      auto choose = [&](auto at) {
+        std::vector<Word> codes, values;
+        for (unsigned i = 0; i < wave; ++i) {
+          values.push_back(at(i));
+          codes.push_back(mix(values.back()));
+        }
+        return estimate(layout, mix, workers, codes, values, true);
+      };
+      auto holds = [&](const Packing& fmt, Word key) {
+        return fmt.value.fits(key) && fmt.key.fits(mix(key) >> (layout.shift + Layout::fp_bits));
+      };
+      auto up = choose([&](Word i) { return first + i * step + random() % step; });
+      auto down = choose([&](Word i) { return first - i * step - random() % step; });
+      for (Word i : {Word(1), Word(wave), rows / 2, rows})
+        CHECK(holds(up, first + i * step) && holds(down, first - i * step));
+      auto drawn = [&](Word) { return first + random() % rows * step; };
+      CHECK(up.value.bytes <= choose(drawn).value.bytes + 1);
+      CHECK(choose(drawn).stride <= up.stride);
+    }
+  // A trend past either end of the domain stops there.
+  std::vector<Word> x(wave);
+  for (unsigned i = 0; i < wave; ++i)
+    x[i] = Word(i) << 56;
+  CHECK(trend(x, 1 << 20).hi == ~Word{});
+  std::reverse(x.begin(), x.end());
+  CHECK(trend(x, 1 << 20).lo == 0);
 }
 
 void suffix_bounds() {
@@ -185,6 +224,7 @@ void pages() {
 }
 int main() {
   nesting();
+  trends();
   suffix_bounds();
   population();
   yard();
