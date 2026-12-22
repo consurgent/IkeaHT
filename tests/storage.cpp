@@ -161,7 +161,7 @@ void handoff() {
 
 void pages() {
   constexpr auto n = Pages<byte>::quantum * 8;
-  Pages<byte> memory(n);
+  Pages<byte> memory(n, true);
   CHECK(memory[0] == byte{0} && memory[n - 1] == byte{0});
   CHECK(!memory.prepare_write(1, n - 2));
   std::fill_n(memory.data(), n, byte{7});
@@ -174,6 +174,14 @@ void pages() {
     cursor = after;
   }
   CHECK(memory[18] == byte{7} && memory[n - 400] == byte{7});
+  // The last page still holds live bytes. Come back for it later.
+  auto paused = memory.discard(0, n - 400, false);
+  CHECK(paused <= n - 400 && (!memory.mapped || paused % 4096 == 0));
+  // Memory from the allocator keeps its bytes until it is freed.
+  Pages<byte> small(n, false);
+  std::fill_n(small.data(), n, byte{7});
+  CHECK(!small.prepare_write(0, n) && small.discard(0, n, true) == n);
+  CHECK(small[0] == byte{7} && small[n - 1] == byte{7});
 }
 int main() {
   nesting();

@@ -207,8 +207,9 @@ alongside the chosen version in the application's dependency records.
 * **Storage is adaptive.** A reservation can still incur page faults.
   Growth and repacking can temporarily retain two generations.
   On systems with anonymous mappings the library can release migrated
-  pages incrementally where the OS supports it. The allocation fallback
-  can retain the whole source until retirement. No automatic shrinking
+  pages incrementally where the OS supports it. A table of one region
+  and the allocation fallback can retain the whole source until
+  retirement. No automatic shrinking
   or packing contraction follows a drop in population or value range.
   Even a short change in the input can have a lasting cost.
 * **Work limits are local.** A single submission can serve multiple

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cassert>
@@ -155,9 +156,12 @@ class Generation {
       : layout(g),
         packing(fmt),
         salt(salt),
-        ctrl(layout.groups()),
-        slots(slot_bytes()),
-        ranges(std::make_unique<Region[]>(layout.regions)) {}
+        ctrl(layout.groups(), layout.regions > 1),
+        slots(slot_bytes(), layout.regions > 1),
+        ranges(std::make_unique<Region[]>(layout.regions)) {
+    if (!ctrl.mapped)
+      std::fill_n(ctrl.data(), layout.groups(), Ctrl{});
+  }
   // Set before publication or at a drained handoff. Each owner owes
   // one release, even if every range it received has already moved.
   // The final count belongs to reclamation itself. Publishing zero
