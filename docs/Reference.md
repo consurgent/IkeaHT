@@ -479,7 +479,7 @@ For example, storing one 64-bit answer per request in the first
 example costs another eight bytes per request. A streaming sum may
 need just one counter per producer instead.
 
-Measure [resident memory and service delays](Performance.md#room-to-grow)
+Measure [resident memory and service delays](Performance.md#growing)
 with the allocator and thread pool you deploy. Lazy allocation, page
 faults and reclamation make requested bytes and peak physical memory
 different quantities. There is no hard latency bound.

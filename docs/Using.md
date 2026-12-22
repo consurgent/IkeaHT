@@ -76,7 +76,7 @@ ht::table<Id, Count> counts({.initial_capacity = ids.size(), .workers = workers}
 The event count is an upper bound. An estimate of **distinct live IDs**
 usually saves space if keys repeat often. Either way the table can grow.
 The number of writers also sets a minimum size. For a small index
-shared by many readers, [building with fewer writers](Performance.md#space-for-a-live-index)
+shared by many readers, [building with fewer writers](Performance.md#space)
 can save memory. The reader count is a separate choice in step 4.
 
 ### 2. Give each driver a piece of the input
@@ -251,9 +251,10 @@ Close, finish and check the outcome before swapping layers. A wide
 frontier provides independent work. A chain where each lookup produces
 the only next key has little opportunity for overlap.
 
-The [graph benchmark](../bench/Inputs.md#seven-operators) puts the
-table to a different use. It looks up each external vertex ID in a
-frozen map to find its adjacency row. A separate bitmap tracks visits.
+A graph with sparse vertex IDs can also use a frozen map from each ID
+to its adjacency row, with a bitmap to track visits. The
+[performance guide](Performance.md#following-links) shows how much a
+wide frontier gains.
 
 ### Price unrelated requests
 

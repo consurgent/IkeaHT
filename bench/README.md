@@ -1,79 +1,65 @@
-# Comparing hash tables
-
-Run from the source root on Linux or macOS with a C++20 compiler,
-GNU Make and Python 3.11 or later. Each comparison checks its answers
-before reporting timings.
-
-[Quick comparison](#one-short-comparison) · [What's in each map](Inputs.md) ·
-[Repeat a measurement](Reproduce.md) · [Use your own data](#try-a-different-workload)
-
-## One short comparison
+# Measuring performance
 
 ```sh
-python3 tools/evaluate.py quick --fetch-boost
+bench/bench.py                     # the working tree against the last commit
+bench/bench.py main                # against another revision
+bench/bench.py main op=get hit=50  # just these workloads
 ```
 
-This downloads and checks the Boost 1.90.0 archive, extracts its
-headers under `build/` and builds just the application driver. It needs
-`curl`, `tar` and bzip2. With the headers on hand, the offline command is
-`BOOST=/path/to/boost_1_90_0 python3 tools/evaluate.py quick`.
+This takes a minute and needs only a compiler and Python 3.11. Start
+here for any change that could affect speed or size. The answer covers
+code size, elapsed time, CPU time and memory, over table sizes from 64
+entries to six million.
 
-The two maps count customer events, emit every group and dispose of the
-map. Read two rows with the same event and worker counts. **ms** is
-elapsed time, **CPU ms** sums the work of the participating threads
-and **MiB** is requested table and worker memory before disposal. The
-first pair uses one worker and Boost flat. The second uses two workers
-and Boost concurrent flat. Two short streams check the setup. The
-[full grouping panel](Reproduce.md#repeat-a-comparison) varies input
-length, changes seeds and includes four and eight workers.
+It draws workloads evenly from [every axis](bench.py), so it finds
+regressions in places you didn't think to look. Both versions get the same
+inputs in fresh processes. A second copy of the old version shows the
+noise. Half the time goes on the broad sample. The rest measures
+whatever stood out again, on fresh inputs, because the largest of many
+noisy differences is mostly luck. Give it longer with `--seconds 300`.
 
-## Check the figures
+Each region it reports is also a command. To look closer at
+`op=group order=linear`, pass those words back. Fix every axis and it
+stops as soon as the ratio is within 1%.
 
-To measure a job with one public input, [count byte patterns in a
-Wikipedia sample](Inputs.md#prepare-a-column). The recipe also measures
-peak RAM on Linux. To redraw all the charts from the results in this
-checkout, use Python alone.
+**If your question isn't covered, add a level or an axis** to `SPACE` in
+[`bench.py`](bench.py) and to `Input` in [`probe.cpp`](probe.cpp). Every
+later change will meet it too. A separate driver answers once and is
+forgotten. The tool lists what it doesn't cover at the end of each run.
+
+## Against Boost
 
 ```sh
-python3 tools/figures.py
+bench/bench.py boost --boost /path/to/boost_1_90_0
 ```
 
-The command writes SVGs to `build/figures`. Compare them with the
-published files in `docs/figures` or open each figure with its explanation.
+[`boost.cpp`](boost.cpp) uses `unordered_flat_map` for one worker and for
+shared reads, and `concurrent_flat_map` for shared writes. In a
+comparison with Boost each map can also use fewer workers than its budget,
+and gets the fastest result. To compare with another map, implement the
+short [`Index`](index.hpp) interface.
 
-| Figure | Numbers | Recipes |
-|---|---|---|
-| [Overview](../README.md#throughput), [all settings](../docs/Performance.md#throughput-by-workload) and [live space](../docs/Performance.md#space-for-a-live-index) | [Seven operators](results.csv) | [All seven on one machine](Reproduce.md#throughput-on-one-machine) |
-| [Scaling](../docs/Performance.md#scaling-across-machines) | [Build](results.csv) | `build` |
-| [Counting recorded IDs](../docs/Performance.md#counting-recorded-events) | [Ten columns](measurements/records.csv) | [`records`](Inputs.md#prepare-a-column) |
-| [Peak RAM and pauses](../README.md#growing-from-empty) | [Memory](measurements/trajectory.csv), [maxima](measurements/pauses.csv) and [intervals](measurements/intervals.csv) | [`pauses`](Reproduce.md#growth-and-memory) |
-| [Table load and resident bytes per entry](../docs/Performance.md#load-and-resident-bytes-per-entry) | [Growth replay](measurements/trajectory.csv) | [`pauses`](Reproduce.md#growth-and-memory) |
+## A single workload
 
-The [measurement index](measurements/README.md) connects the other
-published comparisons to their inputs and commands. The compact and
-detailed throughput figures share the same results.
-
-## Try a different workload
-
-For example, point the grouping driver at a column of at least 200,000
-customer IDs, unsigned 64-bit little-endian, one after another with no
-header. The quick comparison above built this driver.
+`probe.cpp` runs one workload in one process, checks every answer and
+prints one line. Build it through `bench.py`, which leaves the latest
+programs in `build/bench`. Then run one under `perf` or a debugger:
 
 ```sh
-python3 tools/survey.py my-counts job=group workers=1,2 requests=200000 \
-  labels=original order=recorded dataset=mine --data mine=ids.u64 \
-  --cross workers --walks 3 --samples 5 --seed 326277
-python3 tools/decision.py my-counts --base boost --by workers
+perf record build/bench/probe-* op=add entries=30000 hot=30
 ```
 
-The result lives in `runs/my-counts/summary.csv`. Use a fresh name
-to save another draw. [The survey guide](Survey.md) covers rotation,
-adaptive search, exact replay, input distributions and memory accounting.
+`trace=1` prints memory and the longest pause as a table fills.
 
-| To inspect | Start here |
-|---|---|
-| Timing boundaries, native operations and result checks | [Boost calls](Survey.md#what-boost-does) and [the driver list](Survey.md#choose-a-workload) |
-| Grouping, joins, passage matching and graph traversal | [Operators](Operators.md) |
-| One worker, including optional Abseil and Folly | [Single-worker comparisons](Slice.md) |
-| Growth, maintenance and service pauses on Linux | [Service measurements](Survey.md#measure-maintenance-on-linux) |
-| What changed, where it crosses over and whether it repeated | [Decision reports](Decision.md) |
+## Published numbers
+
+`bench/publish.py "Ryzen 9700X"` measures everything that the
+documentation quotes and writes one file to [`results`](results). Each
+comparison runs until its middle three ratios agree within 5%, or for
+seven rounds. That takes about ten minutes.
+`bench/report.py` then redraws the figures and rewrites the tables in the
+[performance guide](../docs/Performance.md). Don't edit those by hand.
+
+Use an idle machine and publish from a clean commit. A shared or virtual
+machine can move results by more than most changes do. The null comparison
+in `bench.py` shows by how much.

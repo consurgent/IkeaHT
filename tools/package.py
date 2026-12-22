@@ -31,6 +31,7 @@ def check_links(files):
         }
         for k, text in texts.items()
     }
+    targets = files.keys() | {str(d) for k in files for d in Path(k).parents}
     count = 0
     for path, text in texts.items():
         prose = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
@@ -48,7 +49,7 @@ def check_links(files):
                 target = posixpath.normpath(
                     posixpath.join(posixpath.dirname(path), unquote(name))
                 )
-            if target not in files or (
+            if target not in targets or (
                 fragment and unquote(fragment) not in headings.get(target, set())
             ):
                 raise SystemExit(f"{path} links to missing {url}")

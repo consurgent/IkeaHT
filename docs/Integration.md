@@ -3,7 +3,7 @@
 IkeaHT 0.2.0-rc.3 is a header-only C++20 library. The smallest
 distribution contains the include tree, [LICENSE](../LICENSE) and
 [NOTICE](../NOTICE). The full distribution adds the [examples](Using.md),
-[tests](../tests/README.md) and [performance survey](../bench/README.md).
+[tests](../tests/README.md) and [benchmarks](../bench/README.md).
 The library itself needs a little-endian target, a C++ runtime with
 exceptions and any threads the application uses. It has no Boost
 dependency.
@@ -82,96 +82,55 @@ example tests a baseline x86-64 build on Linux.
 
 ```sh
 make -j4 CXX=g++ TARGET=-march=x86-64 BUILD=build/baseline test examples
-make CXX=g++ test-diagnostics
+make CXX=g++ diagnostics
 ```
 
 The second command also needs Python. It compiles small client mistakes
 and checks the resulting messages. The [test guide](../tests/README.md)
-connects each guarantee to its executable and gives sanitizer commands.
-The two consumer executables pass an active session across translation
-units and reverse the link order.
+connects each guarantee to its suite and covers the sanitizers.
 
-To inspect throughput with the same compiler, build the benchmark in a
-matching directory. This uses Boost 1.90.0 headers and Python 3.11+.
-
-```sh
-make -j4 CXX=g++ TARGET=-march=x86-64 BUILD=build/baseline \
-  BOOST=/path/to/boost_1_90_0 operators
-python3 tools/evaluate.py quick --binary build/baseline/benchmark
-```
-
-[One short comparison](../bench/README.md#one-short-comparison) can
-fetch the pinned headers. [Reproduction recipes](../bench/Reproduce.md)
-run the measured workloads. The [single-worker driver](../bench/Slice.md#run-the-driver-directly)
-also builds standalone through CMake on Windows.
+To see how the library performs on the machine and compiler at hand,
+[compare it with Boost](../bench/README.md#against-boost). This needs
+Python 3.11 and the Boost headers.
 
 ## What does a linked client cost?
 
-On Linux, build and run the [example consumer](../bench/client.cpp)
-in four configurations. The [audit](../tools/footprint.py) needs
-Python 3.11 or later, a C++20 compiler, GNU `nm` and `size`, `tokei`
-and `clang-format-21`. From the source root, run
+The code size depends on which operations a program binds. These are
+the `.text` bytes of two object files built with `-O3 -march=native`
+on a Ryzen 9700X.
 
-```sh
-mkdir -p build
-python3 tools/footprint.py --cxx c++ --output build/footprint.json
-```
+| Program | Clang 21 | GCC 15 |
+|---|---:|---:|
+| [`examples/count.cpp`](../examples/count.cpp), two operations on one map | 64,930 | 101,987 |
+| [`bench/ikeaht.cpp`](../bench/ikeaht.cpp), every operation, teams and freezing | 88,202 | 114,827 |
 
-By default the compiler uses `-O3 -march=native`. To test a different
-target use, for example, `--flags=-march=x86-64-v3` on a machine that
-can run it. To compare two releases, keep the compiler and client
-fixed and pass `--include` the other release's IkeaHT include directory.
-
-The local client exercises a map and a set. The team build adds owner
-changes, traversal and freezing. Compare their total `.text` with the
-bytes attributed to symbols that name `ikea::ht`. Inlining can move
-code outside those symbols. The two remaining builds each add five
-clients, varying either the types or the callbacks. Their marginal
-cost is the change in total `.text` from the team build divided by five.
-The JSON records compiler flags, hashes and the largest symbols.
-These numbers describe a particular link. Profile the application
-itself to see where its hot instructions land.
-
-For scale, the native x86-64 build on a Ryzen 9700X gave these sizes
-in bytes. The last two columns are marginal `.text` costs per additional
-client, rounded to the nearest byte. With `--phases` each team client
-binds two more visitors, scans partitions, ends a search early and
-resumes updates after freezing.
-
-| Compiler | Local, attributed | Team, attributed | Team, total | Type change | Callback change |
-|---|---:|---:|---:|---:|---:|
-| Clang 21 | 69,878 | 78,239 | 85,158 | 13,833 | 12,496 |
-| GCC 15 | 93,299 | 94,905 | 107,711 | 12,020 | 9,347 |
-| Clang 21 · `--phases` | 69,878 | 80,970 | 90,278 | 18,803 | 16,768 |
-| GCC 15 · `--phases` | 93,299 | 99,234 | 110,687 | 16,384 | 15,392 |
-
-Both compilers crossed the audit's **15 KiB** review level for
-additional clients in the larger example. Each new lambda has its
-own type, even if its body resembles another visitor. Reusing the
-same operation in several places can matter as much as the choice
-of key and value types.
+[`bench/bench.py`](../bench/README.md) prints the second row for any
+change to the headers. Each further pair of key and value types gets
+its own copy of the code it uses. So does each lambda, even if its body
+matches another. Binding an operation once and calling it from
+several places costs less than binding the same lambda body twice.
 
 ## Checked configurations
 
 The main targets are x86-64 and AArch64 Linux. The following checks
 describe specific builds. Minimum compiler versions remain open.
-The [performance guide](Performance.md#reading-the-measurements)
+The [performance guide](Performance.md#how-these-were-measured)
 identifies the machines and flags used for timing.
 
 | Target | Coverage |
 |---|---|
 | Linux x86-64 | GCC 13 and 15 and Clang 18 and 21 with libstdc++. Native tests and examples on a Ryzen 9700X at baseline, v2, v3 and native targets. Address, undefined behavior and thread sanitizers with Clang 21. |
-| Linux AArch64 | Armv8-A executables from GCC 15 and Clang 21 under QEMU. Native operator comparisons and answer checks on Graviton4. |
-| macOS Arm64 | Apple Clang 15 and Homebrew Clang 21 with libc++ on M1 Pro. Native benchmark checks with Zig C++ on M1 Pro and M4 Pro. |
+| Linux AArch64 | Native tests, examples and benchmarks on Graviton4 with Clang 21. Armv8-A executables from GCC 15 and Clang 21 under QEMU. |
+| macOS Arm64 | Apple Clang 15 and Homebrew Clang 21 with libc++ on M1 Pro. |
 | Windows x64 | MSVC 19.44, clang-cl 19.1 and Zig 0.15.2 MinGW clients on [Windows Server 2022](../.github/workflows/windows.yml). |
 | Windows Arm64 | Cross-compiled objects and both consumer link orders with Zig. No runtime check. |
 | WASI | Single-worker tests and both link orders under Wasmtime with WebAssembly exceptions, scalar and SIMD128. Browser and threaded WASM are unverified. |
 
-For a port, start with the geometry, packed storage and migration tests.
-Exercise both the baseline path and the target's widest available SIMD
-path. Then run the stream, team and failure tests with the deployment
-allocator. Check that the selected target and C++ runtime match the
-application's own build before comparing throughput.
+For a port, start with `tests/kernels.cpp`. Exercise both the baseline path
+and the target's widest available SIMD path. Then run the other
+[suites](../tests/README.md) with the deployment allocator. Check that the
+selected target and C++ runtime match the application's own build before
+comparing throughput.
 
 ## Packaging and verification
 

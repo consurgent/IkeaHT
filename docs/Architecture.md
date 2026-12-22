@@ -37,7 +37,7 @@ about 6.2 bytes per entry, before overflow and other overhead. Some
 tables need no suffix bytes. A set also omits the count.
 
 A larger table can encode more key bits in the address. The suffix
-shrinks only when enough bits disappear to [save a whole byte](Performance.md#when-a-key-loses-a-byte).
+shrinks only when enough bits disappear to [save a whole byte](Performance.md#space).
 A half step adds capacity without adding a full address bit. During
 growth, up to three address bits can also overlap the fingerprint so
 that records can move without repacking them at every step.
@@ -72,22 +72,49 @@ The callbacks can arrive in any order.](figures/wave.svg)
 
 The [executor](../include/ikea/ht/detail/execute.hpp) works on groups of
 requests called waves. From the mixed code it can compute the addresses
-of both the control block and the first slot directly. It can skip most
-slot work on a stream of misses. With many matches, working through a
-dense column can cost less than recording which requests survived.
+of both the control block and the first slot directly.
 
 An update uses this same opportunity to fetch ahead. It must still
 observe earlier changes to the key at commit. A pair of increments to
 one key therefore counts twice. Repeated reads, by contrast, can share
 one probe and still produce one indexed result for each request.
 
-Every edit depends on whether its key is present. When present and absent
-keys mix at random, a wrong guess by the processor can cost more than the
-edit itself. The fingerprints have already predicted the answer for the
-whole wave. The owner first commits the run of present keys that leads the
-wave, then every key predicted absent, then the rest. Each loop therefore
-has one likely outcome. Repeated keys share a prediction, so they keep
-their order. The order of different keys does not matter.
+### Separating hits from misses
+
+Every operation does one thing if its key is present and another if it's
+absent. When the two mix at random, the processor often guesses wrong.
+That can cost more than the operation itself. Yet once the control data for
+a wave has arrived, the fingerprints have already predicted the answer for
+every row. IkeaHT uses the predictions to give each loop **one likely
+outcome**, however the keys were mixed.
+
+| | | | | | | | | |
+|---|---|---|---|---|---|---|---|---|
+| Rows arrive | A | B | C | D | E | F | G | H |
+| Prediction | absent | present | present | absent | absent | present | absent | present |
+| Lookups check the slots of | B | C | F | H | | | | |
+| Edits commit | A | D | E | G | B | C | F | H |
+
+**Lookups** collect the rows that might be present, and only those go on to
+read a slot. The fingerprints have already settled the rest. With many
+matches, collecting saves less than it costs. The reader then checks every
+row and points each miss at a blank slot, so hits and misses take the same
+steps. When nearly every key is absent, the processor's guess is almost
+always right and a plain branch is cheapest. The last wave decides which of
+the three to use for the next one.
+
+**Insertions, updates and erasures** commit the rows that are probably
+absent, then the rows that are probably present. The split takes one bit for
+each row and no branches. A wave that begins with a run of present keys
+commits that run directly, so updates to existing keys skip the split
+entirely.
+
+A prediction can be wrong. Two keys can share a fingerprint, and a new key can
+appear twice in the wave. Lookups compare the rest of the key before they
+report a hit. Each edit checks the slot again when it commits, and the unusual
+cases take a slower, exact path. Rows with equal keys always get the same
+prediction, so they commit in the order they arrived. The order of different
+keys doesn't matter.
 
 ## Regions and ownership
 
