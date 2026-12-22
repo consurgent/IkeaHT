@@ -297,7 +297,8 @@ class alignas(64) Worker {
     return s.producer.boundary(*op, key, operand);
   }
 
-  index_type submit(Command& cmd, InputColumn keys, InputColumn values = Words{}) noexcept {
+  index_type submit(Command& cmd, const InputColumn& keys,
+                    const InputColumn& values = Words{}) noexcept {
     Call guard(*this);
     auto& s = cmd.session;
     index_type index = s.next_index();

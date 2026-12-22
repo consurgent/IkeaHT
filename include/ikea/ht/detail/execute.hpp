@@ -123,12 +123,15 @@ class Reader {
       // Bit 63 cannot occur in a true suffix. A miss reads the blank
       // slot and must fail verification even for an empty suffix.
 #if !defined(__clang__) && (defined(__GNUC__) || defined(_M_X64))
-      // GCC and x64 MSVC can branch on each mask. Use the high bit of the lane
-      // number as the miss flag and the low bits as a safe offset.
-      // countr_zero(0u) is 32, so a miss selects blank at offset zero.
+      // GCC and x64 MSVC can branch on each mask, even to choose between
+      // two addresses, so blend them instead. countr_zero(0u) is 32. Its
+      // high bit marks a miss and its low bits are a safe offset.
       const unsigned lane = std::countr_zero(m);
-      probes.address[i] = (m ? p.slots : blank) + (lane % Layout::lanes) * fmt.stride;
-      probes.quotient[i] = p.suffix() | (Word(lane / Layout::lanes) << 63);
+      const Word miss = lane / Layout::lanes;
+      auto slots = reinterpret_cast<uintptr_t>(p.slots);
+      slots ^= (slots ^ reinterpret_cast<uintptr_t>(blank)) & (uintptr_t{0} - uintptr_t(miss));
+      probes.address[i] = reinterpret_cast<byte*>(slots) + (lane % Layout::lanes) * fmt.stride;
+      probes.quotient[i] = p.suffix() | (miss << 63);
 #else
       probes.address[i] = m ? p.slot(std::countr_zero(m), fmt) : blank;
       probes.quotient[i] = p.suffix() | (Word(!m) << 63);
