@@ -68,11 +68,3 @@ jobs:
           }
           Test-Client consumer-forward @('tests/consumer/build.cpp', 'tests/consumer/main.cpp')
           Test-Client consumer-reverse @('tests/consumer/main.cpp', 'tests/consumer/build.cpp')
-          foreach ($case in Get-Content tests/violations.txt) {
-            $program, $name, $diagnostic = $case -split ' ', 3
-            $log = & ".\build\$program.exe" $name 2>&1 | Out-String
-            if ($LASTEXITCODE -or !$log.Contains("IkeaHT: $diagnostic")) {
-              throw "Failed contract check $name. $log"
-            }
-            Write-Host "Checked contract $name"
-          }

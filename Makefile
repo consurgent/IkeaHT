@@ -9,13 +9,14 @@ CXXSTD := -std=c++20 -pthread
 WARN := -Wall -Wextra -Wpedantic
 TARGET ?= -march=native
 .PHONY: all help operators benchmark peers test-benchmark check-boost dist
-.PHONY: test examples format-check test-survey test-diagnostics
+.PHONY: test examples format-check test-survey diagnostics mutants
 all: test examples
 
 help:
 	@printf '%s\n' \
 	  'make                   Run tests and examples (C++20 and threads)' \
-	  'make test-diagnostics  Check compiler diagnostics (Python 3)' \
+	  'make diagnostics       Check compiler diagnostics (Python 3)' \
+	  'make mutants           Break the headers at random and see if the tests notice' \
 	  'make test-survey       Check traces and reporting (Python 3.11+)' \
 	  'make operators         Build Boost 1.90 comparisons on Linux or macOS' \
 	  'make benchmark         Add the Linux service measurements' \
@@ -95,8 +96,11 @@ $(BUILD)/benchmark/peers: bench/slice/peers.cpp $(SLICE)
 
 TESTS := $(patsubst tests/%.cpp,$(BUILD)/test-%,$(wildcard tests/*.cpp))
 TESTS += $(BUILD)/consumer-forward $(BUILD)/consumer-reverse
-test-diagnostics:
+diagnostics:
 	python3 tests/diagnostics.py --cxx "$(CXX)"
+
+mutants:
+	python3 tests/mutate.py
 
 test-survey: $(BUILD)/check-trace
 	$<
@@ -108,11 +112,6 @@ $(BUILD)/check-trace: bench/check_trace.cpp bench/grams.hpp tests/check.hpp benc
 
 test: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "Running $$t"; "$$t"; done
-	@set -e; while read -r program case_name diagnostic; do \
-	  log=$$("$(BUILD)/test-$$program" "$$case_name" 2>&1) && \
-	    printf '%s\n' "$$log" | grep -qF "IkeaHT: $$diagnostic" || \
-	    { echo "Failed contract check $$case_name: $$log" >&2; exit 1; }; \
-	done < tests/violations.txt
 
 $(BUILD)/consumer-%.o: tests/consumer/%.cpp tests/consumer/index.hpp $(HEADERS) tests/check.hpp Makefile
 	@mkdir -p $(@D)
@@ -124,7 +123,6 @@ $(BUILD)/consumer-forward $(BUILD)/consumer-reverse:
 	$(LINK) $^ $(LDLIBS) -o $@
 
 $(BUILD)/test-driver $(BUILD)/example-parallel $(BUILD)/example-recovery: examples/drivers.hpp
-$(BUILD)/test-lifetime $(BUILD)/test-team $(BUILD)/test-freeze: tests/violation.hpp
 
 $(BUILD)/test-%: tests/%.cpp $(HEADERS) Makefile tests/check.hpp
 	@mkdir -p $(@D)

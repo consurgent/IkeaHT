@@ -1,66 +1,48 @@
 # Checking the library
 
 Run `make -j4 test examples` from the repository root, or use the
-[CMake build](../docs/Integration.md#testing-a-build). These checks need no Boost
-installation, Python, external input or network access. The checks evaluate each
-condition once in every build. Failures report the source file, line and
-condition. Set `CXX` to the compiler under test. With Python installed,
-`make test-diagnostics` also compiles a good client and checks that
-invalid programs fail for the intended reasons.
+[CMake build](../docs/Integration.md#testing-a-build). It takes a few
+seconds after compiling and needs no Boost, Python or input files.
+Set `CXX` to the compiler under test.
 
-The programs separate public guarantees from assumptions inside the
-implementation. Start with the one that describes the behavior in question.
+Each suite states one property and tries hard to break it.
 
-| Question | Checks |
+| Property | Suite |
 | --- | --- |
-| Do a map and a set give the same answers across individual requests and spans? | [Columns and operands](columns.cpp), [mixed streams against a reference](stream.cpp) |
-| Can the same logical requests cross different wave sizes, box capacities, failures and team changes? | [Seeded handoff between owners](handoff.cpp) |
-| What survives closing, moving or destroying a handle or binding? | [Nonthrowing execution, indices, ownership, reentry and callback-driven close](lifetime.cpp) |
-| Can grouping change the number of results or their indices? | [Grouping, reconstruction, ordered access and backlog](reduction.cpp) |
-| Can a producer stop serving peers? | [Mutable progress, routing, slow receivers and credit bounds](team.cpp), [independent readers after freeze](freeze.cpp) |
-| Can the example drain when startup or submission fails? | [Partial launch, early exit, unwinding and safe delivery](driver.cpp) exercise the [parallel driver](../examples/drivers.hpp) |
-| Can workers divide a scan or stop one without losing later work? | [Partition coverage, stopping and invalidation](scan.cpp), [credit reuse across owners](team.cpp) |
-| Does growth preserve answers? When does the table buy another byte? | [Generation changes, isolated exceptions and stopped replacements](growth.cpp) |
-| What happens when allocation fails during delivery or migration? | [Injected failures, whole waves against a reference, retry and handoff](retry.cpp) |
-| Can a second translation unit safely take over? | [Produce](consumer/build.cpp) and [finish](consumer/main.cpp) with a live session, then reassign during growth and read after freeze. Link in both orders. |
-| Are the storage primitives exact? | [Reversibility, masks, collisions and edits](geometry.cpp), [packing, live counts, back yards and pages](storage.cpp), [lane selection and migration](transfer.cpp) |
+| Every handle's requests act as if they ran alone and in order. The table ends up holding the result. | [`model.cpp`](model.cpp) |
+| A handle completes exactly once, however it ends and whoever ends it. Misuse terminates with a diagnostic. | [`handles.cpp`](handles.cpp) |
+| Packed and vectorized code agrees with the plain loop that defines it. | [`kernels.cpp`](kernels.cpp) |
+| Work per call, repacking, transport and memory stay within bounds. | [`costs.cpp`](costs.cpp) |
+| The example driver finishes when a thread or a submission fails. | [`driver.cpp`](driver.cpp) |
+| Two translation units can share a table, linked in either order. | [`consumer/`](consumer) |
+| Invalid programs fail to compile, and say why. | [`diagnostics.py`](diagnostics.py) |
 
-For a single failing check, build its executable and run it directly.
-For example, `make build/test-retry && ./build/test-retry` runs the
-allocation checks outside the rest of the suite. They replace allocation
-functions in their own executable. Keep those replacements private
-to that process.
+Start with the model. It draws a table, a team and several concurrent
+streams from a seed, with four pairs of key and value types. It mixes
+all operations, sizes and ways to submit. It moves between teams, freezes
+and thaws, drops handles, throws from visitors and fails a third of the
+allocations. Afterwards it replays every stream against an ordinary map.
+The run ends with a list of the states it visited, such as a scan that was
+interrupted or a producer that waited for credit. It fails if one was
+never reached. A failing trial prints its number.
+`build/test-model 42` repeats trial 42.
 
-The [driver contract cases](violations.txt) run one deliberate mistake
-per process. The [test handler](violation.hpp) intercepts termination
-only at the selected call, and the runner checks the diagnostic.
-For example, `build/test-lifetime pending-outcome` exercises a premature
-outcome query. These checks cover release builds too. The ordinary
-lifetime and retry programs check the recoverable failures separately.
+**When you find a bug, widen the property that should have caught it.**
+Add a choice to the model or a state it has to reach. A test of just
+the one failure tells the next reader little about what must hold.
 
-Run `build/test-handoff 724839` to replay the default stream or supply
-another nonzero 32-bit seed. It interleaves two handles on disjoint keys,
-changes the owner count after growth, injects a visitor failure and
-verifies every prior value and the final frozen scan. It runs the same
-operations as individual submissions and spans with two wave and box
-sizes. The seed fixes the inputs and service choices. The OS can still
-schedule peer threads differently. On a stall the team test reports
-the number of pending sessions and which drivers are still submitting
-or draining. Storage statistics require quiescence and cannot safely be
-queried by a watchdog.
+## Can the tests see a fault?
 
-## Independent builds
+`make mutants` changes one operator, constant or statement in the headers
+at a time and runs the suites on each result. It takes about two minutes
+for 40 faults. A survivor is a gap, or a change that affects
+only speed. Try it after changing the suites, or on the header you edited:
 
-Use separate output trees for different options and targets. The
-[CI workflow](../.github/workflows/check.yml) gives the sanitizer
-commands. The thread check uses a shared Clang runtime so the test
-allocator and sanitizer can coexist. Check that the selected compiler
-has that runtime installed.
+```sh
+tests/mutate.py 60 --only overflow.hpp
+```
 
-The [survey](../bench/README.md) has its own checks. `make test-survey`
-exercises the workload generator and analysis. `make test-benchmark`
-also runs all eleven jobs through real linked drivers with their answer
-checks, including native Boost calls. These two targets need the
-dependencies listed in the survey guide. Passing a small workload
-checks the caller and the accounting. Use a separate measured run
-to draw performance conclusions.
+It cannot judge a data race. The sanitizer builds in the
+[CI workflow](../.github/workflows/check.yml) cover those. Run them after
+changing the transport, the team or a migration. Use a separate `BUILD`
+directory for each set of options.
