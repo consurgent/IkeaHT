@@ -194,9 +194,10 @@ interrupted. More than one can happen on a handle.
   index, `ht::no_index`, without reporting an error.
 * `submitted` counts admitted requests. `processed` counts successful
   executions, including misses, silent edits and each completed scan.
-  On an execution failure a packet can commit a prefix. Other packets
-  can still succeed. `execution_error` holds the first observed error.
-  There is no rollback or global retry offset.
+  A request that cannot allocate fails alone. It leaves its key as it
+  was and has no result. Requests on either side of it can still
+  succeed. `execution_error` holds the first observed error. There is no
+  rollback or global retry offset.
 * `delivered` counts result invocations, including scan rows, up to
   `UINT64_MAX`. A throwing visitor sets `callback_error` on the first
   throw. Delivery continues. You can use `std::rethrow_exception` with

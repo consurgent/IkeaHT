@@ -192,7 +192,7 @@ class Owner {
         w.answer(i, {});
   }
   template <bool report, class Edit>
-  void write(Wave w, bool assigned, unsigned& done, Edit edit) {
+  void write(Wave w, bool assigned, Failures& failures, Edit edit) {
     if (!active)
       store.start({w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{});
     observe();
@@ -201,11 +201,11 @@ class Owner {
     ++version;
     if (source) {
       if constexpr (std::is_same_v<Edit, AssignmentEdit> || std::is_same_v<Edit, Erasure>)
-        edit_wave<report, true>(rehashes, *active, source, w, done, edit);
+        edit_wave<report, true>(rehashes, *active, source, w, failures, edit);
       else
-        edit_wave<report, true>(rehashes, *active, source, w, done, UserEdit(edit));
+        edit_wave<report, true>(rehashes, *active, source, w, failures, UserEdit(edit));
     } else
-      edit_wave<report, false>(rehashes, *active, nullptr, w, done, edit);
+      edit_wave<report, false>(rehashes, *active, nullptr, w, failures, edit);
   }
   // Only Fragment::more leaves a live cursor. The next turn either
   // resumes it in traverse or releases it in end_scan on a stop.

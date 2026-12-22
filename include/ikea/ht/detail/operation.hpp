@@ -102,16 +102,15 @@ class Operation final : public Command {
       : Command(s, response(), assigned), edit(std::forward<E>(e)), visitor(std::forward<F>(f)) {}
 
  private:
-  void apply(Owner& owner, Wave w, unsigned& done) const override {
+  void apply(Owner& owner, Wave w, Failures& failures) const override {
     if constexpr (traversal) {
       std::terminate();
     } else if constexpr (std::is_same_v<Action, op::get_t>) {
       owner.read(w);
-      done = w.size;
     } else if constexpr (std::is_same_v<Action, op::set_t>) {
-      owner.write<reporting>(w, assigned, done, AssignmentEdit{set ? nullptr : w.values});
+      owner.write<reporting>(w, assigned, failures, AssignmentEdit{set ? nullptr : w.values});
     } else if constexpr (std::is_same_v<Action, op::erase_t>) {
-      owner.write<reporting>(w, false, done, Erasure{});
+      owner.write<reporting>(w, false, failures, Erasure{});
     } else {
       auto change = [&](unsigned i, Answer previous) noexcept -> Answer {
         auto key = object<K>(owner.store.mix.key(w.codes[i]));
@@ -124,7 +123,7 @@ class Operation final : public Command {
         else
           return update(std::move(key), previous);
       };
-      owner.write<reporting>(w, assigned, done, change);
+      owner.write<reporting>(w, assigned, failures, change);
     }
   }
 

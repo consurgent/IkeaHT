@@ -23,6 +23,20 @@ constexpr Word ones(unsigned bits) {
   return bits == 64 ? ~Word{} : (Word{1} << bits) - 1;
 }
 
+// The index of the lowest set bit in a nonzero mask. Zen 5 delays tzcnt
+// until the last value of its output register is ready. A loop that also
+// loads into that register then waits for each cache miss in turn. GCC
+// clears the register first. Clang 21 does not.
+inline unsigned first_bit(Word mask) {
+#if defined(__clang__) && defined(__x86_64__)
+  Word i = 0;
+  __asm__("tzcnt %1, %0" : "+r"(i) : "r"(mask) : "cc");
+  return unsigned(i);
+#else
+  return unsigned(std::countr_zero(mask));
+#endif
+}
+
 // The byte copy includes padding, so accept only types whose representation
 // is known. Scalar floats deliberately keep distinct encodings such as ±0.
 template <class T>

@@ -84,14 +84,16 @@ struct alignas(64) Ctrl {
   static constexpr unsigned fp(Word q) { return unsigned(q) & (live - 1); }
   unsigned matches(Word q) const { return equal(summary - 1, live | fp(q)); }
   bool matches(unsigned lane, Word q) const {
-    return (lanes[lane] & (summary - 1)) == (live | fp(q));
+    return !((lanes[lane] ^ (live | unsigned(q))) & (summary - 1));
   }
   unsigned vacant() const { return equal(live, 0); }
   bool occupied(unsigned lane) const { return lanes[lane] & live; }
 
-  // Speculate on the first match, else the first vacancy. A full
-  // bucket without a match uses lane zero. Commit must recheck it.
-  unsigned preferred(Word q) const {
+  // Speculate on the first match, else on 32 above the first vacancy.
+  // A full bucket without a match uses lane zero, again from 32 up.
+  // Commit must recheck it. On Arm, GCC would otherwise call this once
+  // per key and spill the loop around it.
+  [[gnu::always_inline]] unsigned preferred(Word q) const {
 #if defined(__aarch64__) && defined(__ARM_NEON)
     // The top bits rank a match (01), vacancy (10) and mismatch (11).
     // A vacant lane always differs from the live target. Use its index
@@ -107,10 +109,10 @@ struct alignas(64) Ctrl {
     };
     auto lo = vminq_u16(rank(0), rank(8));
     auto hi = vminq_u16(rank(16), rank(24));
-    return vminvq_u16(vminq_u16(lo, hi)) & 31;
+    auto best = vminvq_u16(vminq_u16(lo, hi));
+    return (best & 31) | (best >> 15 << 5);
 #else
-    auto hit = matches(q), empty = vacant();
-    return std::countr_zero(hit ? hit : empty) & 31;
+    return std::countr_zero(Word(matches(q)) | Word(vacant()) << 32);
 #endif
   }
 

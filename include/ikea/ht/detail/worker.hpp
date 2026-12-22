@@ -64,9 +64,13 @@ class alignas(64) Worker {
   } scan;
 
   void local(Command& op, Wave w, index_type index) noexcept {
-    w.size = op.execute(owner, w, op.session.status.execution_error);
-    op.deliver(w, index);
-    owner.assist(std::max(1u, w.size));
+    Failures failures;
+    op.execute(owner, w, failures);
+    if (failures.count) [[unlikely]]
+      op.settle(w, index, nullptr, failures);
+    else
+      op.deliver(w, index);
+    owner.assist(w.size);
   }
 
   [[gnu::noinline]] bool reduce(Command& op, unsigned n, index_type index) noexcept {

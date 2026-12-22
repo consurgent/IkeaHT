@@ -76,6 +76,14 @@ observe earlier changes to the key at commit. A pair of increments to
 one key therefore counts twice. Repeated reads, by contrast, can share
 one probe and still produce one indexed result for each request.
 
+Every edit depends on whether its key is present. When present and absent
+keys mix at random, a wrong guess by the processor can cost more than the
+edit itself. The fingerprints have already predicted the answer for the
+whole wave. The owner first commits the run of present keys that leads the
+wave, then every key predicted absent, then the rest. Each loop therefore
+has one likely outcome. Repeated keys share a prediction, so they keep
+their order. The order of different keys does not matter.
+
 ## Regions and ownership
 
 One global pair of `ctrl` and `slots` arrays covers the front yard.

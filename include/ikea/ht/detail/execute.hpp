@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <type_traits>
 
 #if defined(_MSC_VER) && defined(_M_X64)
@@ -184,47 +185,68 @@ struct UserEdit {
   Answer operator()(unsigned i, Answer a) const noexcept { return call(object, i, a); }
 };
 
-// Ambiguous locations and unexpected membership use the same exact
-// operation. A modifier runs once, even if publishing its result fails.
-[[gnu::noinline]] inline Answer edit_exact(Overflow::Work& work, Generation::Change& here,
-                                           Generation::Change* residual, Wave w, unsigned i,
-                                           UserEdit edit) {
-  auto code = w.codes[i];
-  auto& g = here.generation;
-  auto p = g.probe(code);
-  auto pos = g.locate(p, code, p.hits());
-  auto before = g.before(p, pos);
-  auto prior = pos;
-  Probe old{};
-  if (residual && !pos.found()) {
-    // An earlier occurrence in this very wave can have promoted
-    // the key. Only consult the source if still absent here.
-    auto& src = residual->generation;
-    old = src.probe(code);
-    prior = src.locate(old, code, old.hits());
-    before = src.before(old, prior);
-  } else
-    residual = nullptr;
-  auto after = edit(i, before);
-  if (after.found)
-    g.write(p, code, pos, after.value, work);
-  else
-    here.erase(p, code, pos);
-  here.net += int(after.found) - int(pos.found());
-  if (residual && prior.found()) {
-    residual->generation.erase(old, code, prior);
-    --residual->net;
+// Edits outside their predicted slot. A back yard may have to grow, and
+// that is the only commit that can fail. It costs one request, which
+// leaves its key as it was. The rest of the wave still commits.
+struct Exact {
+  Overflow::Work& work;
+  Failures& failures;
+  Wave w;
+
+  [[gnu::noinline]] bool write(Generation& g, Probe p, unsigned i, Position pos,
+                               Word value) const noexcept {
+    try {
+      g.write(p, w.codes[i], pos, value, work);
+      return true;
+    } catch (...) {
+      failures.add(w, i);
+      return false;
+    }
   }
-  return before;
-}
+
+  // Ambiguous locations and unexpected membership use the same
+  // operation. A modifier runs once, even if publishing its result
+  // fails. Answer first, so that a failure can replace the answer.
+  [[gnu::noinline]] void apply(Generation::Change& here, Generation::Change* residual, unsigned i,
+                               UserEdit edit) const noexcept {
+    auto code = w.codes[i];
+    auto& g = here.generation;
+    auto p = g.probe(code);
+    auto pos = g.locate(p, code, p.hits());
+    auto before = g.before(p, pos);
+    auto prior = pos;
+    Probe old{};
+    if (residual && !pos.found()) {
+      // An earlier occurrence in this very wave can have promoted
+      // the key. Only consult the source if still absent here.
+      auto& src = residual->generation;
+      old = src.probe(code);
+      prior = src.locate(old, code, old.hits());
+      before = src.before(old, prior);
+    } else
+      residual = nullptr;
+    auto after = edit(i, before);
+    w.answer(i, before);
+    if (!after.found)
+      here.erase(p, code, pos);
+    else if (!write(g, p, i, pos, after.value))
+      return;
+    here.net += int(after.found) - int(pos.found());
+    if (residual && prior.found()) {
+      residual->generation.erase(old, code, prior);
+      --residual->net;
+    }
+  }
+};
 
 // Predict locations for the entire wave. Each edit must still observe
 // the exact state left by earlier commits. Both ordinary execution and
 // migration enqueue any unfinished back-yard work on the same owner.
 template <bool report, bool moving, class Edit>
-void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wave w, unsigned& done,
-               Edit edit) {
+void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wave w,
+               Failures& failures, Edit edit) noexcept {
   Generation::Change changes[] = {{active}, {moving ? *source : active}};
+  const Exact exact{work, failures, w};
   Probes probes;
   Location roles[wave_limit];
   auto from = [&](unsigned i) { return moving && roles[i] == Location::source; };
@@ -241,11 +263,14 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
   auto format = [&](unsigned i) -> const Packing& {
     return repack && from(i) ? source->packing : fmt;
   };
-  uint8_t predicted[wave_limit];
+  // A lane from 32 up predicts absence. Its low bits still name the
+  // slot to fill. Clear the last word, which can be read past the wave.
+  uint8_t predicted[wave_limit + 8];
+  std::memset(predicted + w.size / 8 * 8, 0, 8);
   auto issue = [&](unsigned i, Probe p, unsigned lane) {
     predicted[i] = uint8_t(lane);
     auto& layout = format(i);
-    auto* slot = p.slot(lane, layout);
+    auto* slot = p.slot(lane % Layout::lanes, layout);
     probes.address[i] = slot;
     prefetch_write(slot);
     prefetch_write(slot + layout.stride);
@@ -264,86 +289,103 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
   }
   for (unsigned i = leading; i < w.size; ++i) {
     auto p = probes.bucket(i);
-    issue(i, p, p.ctrl->preferred(p.q));
+    auto lane = p.ctrl->preferred(p.q);
+    issue(i, p, moving && roles[i] == Location::crossing ? lane | Layout::lanes : lane);
   }
 
   auto replace = [&](unsigned i, const Packing& layout) {
     auto* slot = probes.address[i];
     Answer before{layout.read(slot), true};
     auto after = edit(i, before);
+    if constexpr (report)
+      w.answer(i, before);
     bool in_place = after.found && layout.value.fits(after.value);
     if (in_place) [[likely]]
       layout.update(slot, after.value);
     else {
       auto& here = changes[from(i)];
-      auto lane = predicted[i];
-      if (after.found) {
-        auto& g = here.generation;
-        auto code = w.codes[i];
-        g.write(g.probe(code), code, {lane}, after.value, work);
-      } else {
+      unsigned lane = predicted[i];
+      if (after.found)
+        exact.write(here.generation, here.generation.probe(w.codes[i]), i, {lane}, after.value);
+      else {
         probes.ctrl[i]->erase(lane);
         --here.net;
       }
     }
-    if constexpr (report)
-      w.answer(i, before);
     return in_place;
   };
 
-  // Publish the committed prefix once, including on an exceptional
-  // return. Only that prefix has prior states to deliver.
-  struct Prefix {
-    unsigned& done;
-    unsigned count = 0;
-    ~Prefix() { done = count; }
-  } committed{done};
-  auto& i = committed.count;
-  // In-place edits preserve every predicted fingerprint, including
-  // aliases. Check the suffix and read the value at commit. A false
-  // match still needs executing. A removal has already committed.
-  while (i < leading && fmt.suffix(probes.address[i]) == (probes.quotient[i] >> Layout::fp_bits)) {
-    bool retained = replace(i, fmt);
-    ++i;
-    if (!retained)
-      break;
-  }
-  for (; i < w.size; ++i) {
-    auto lane = predicted[i];
-    auto& fmt = format(i);
-    auto& here = changes[from(i)];
-    auto& g = here.generation;
-    auto& ctrl = *probes.ctrl[i];
-    auto* slot = probes.address[i];
+  // Test ctrl first. Reading a vacant slot on a fresh page can fault
+  // in the shared zero page just before the first write faults again.
+  auto matches = [&](unsigned i, const Packing& layout) {
     auto q = probes.quotient[i];
-    auto suffix = q >> Layout::fp_bits;
-    Answer before;
-    if (moving && roles[i] == Location::crossing) [[unlikely]]
-      before = edit_exact(work, here, &changes[1], w, i, edit);
-    // Test ctrl first. Reading a vacant slot on a fresh page can fault
-    // in the shared zero page just before the first write faults again.
-    else if (ctrl.matches(lane, q) && fmt.suffix(slot) == suffix) {
-      replace(i, fmt);
-      continue;
-    } else if (!(ctrl.matches(q) | unsigned(ctrl.maybe(q)))) {
+    return probes.ctrl[i]->matches(predicted[i], q) &&
+           layout.suffix(probes.address[i]) == q >> Layout::fp_bits;
+  };
+  // Commit the leading run in order. In-place edits preserve every
+  // predicted fingerprint, including aliases, so only an erasure has to
+  // test ctrl again. Any other removal ends the run.
+  constexpr bool erasing = std::is_same_v<Edit, Erasure>;
+  unsigned first = 0;
+  while (first < leading &&
+         (erasing ? matches(first, fmt)
+                  : fmt.suffix(probes.address[first]) == probes.quotient[first] >> Layout::fp_bits))
+    if (!replace(first++, fmt) && !erasing)
+      break;
+
+  // Commit predicted absences first, then the other rows. Each loop
+  // repeats one outcome however randomly the wave mixes them. Equal
+  // keys share a prediction, so they stay in order.
+  Word absent[wave_limit / 64]{};
+  for (unsigned i = first / 8 * 8; i < w.size; i += 8) {
+    // Carry lanes from 32 up into the top bit of each byte, then
+    // gather the eight bits.
+    Word x;
+    std::memcpy(&x, predicted + i, sizeof(x));
+    x = (x + 0x6060606060606060) & 0x8080808080808080;
+    absent[i / 64] |= (x * 0x0002040810204081 >> 56) << (i % 64);
+  }
+  auto rows = [&](unsigned base) { return ones(std::min(64u, w.size - base)); };
+  for (unsigned base = first / 64 * 64; base < w.size; base += 64)
+    for (auto m = absent[base / 64] & rows(base); m; m &= m - 1) {
+      const unsigned i = base + first_bit(m), lane = predicted[i] % Layout::lanes;
+      auto& here = changes[from(i)];
+      auto& ctrl = *probes.ctrl[i];
+      auto q = probes.quotient[i];
+      const bool crossing = moving && roles[i] == Location::crossing;
+      if (unsigned(crossing) | ctrl.matches(q) | unsigned(ctrl.maybe(q))) {
+        exact.apply(here, crossing ? &changes[1] : nullptr, i, edit);
+        continue;
+      }
       // Absence is established now. A preceding edit may still have
       // claimed the selected lane, even for an unrelated key.
       auto after = edit(i, {});
-      if (after.found) {
-        if (unsigned(!ctrl.occupied(lane)) & fmt.key.fits(suffix) & fmt.value.fits(after.value))
-            [[likely]] {
-          fmt.write(slot, suffix, after.value);
-          ctrl.publish(lane, q);
-        } else
-          g.write(g.probe(w.codes[i]), w.codes[i], {}, after.value, work);
+      if constexpr (report)
+        w.answer(i, {});
+      if (!after.found)
+        continue;
+      auto& layout = format(i);
+      auto suffix = q >> Layout::fp_bits;
+      if (unsigned(!ctrl.occupied(lane)) & layout.key.fits(suffix) & layout.value.fits(after.value))
+          [[likely]] {
+        layout.write(probes.address[i], suffix, after.value);
+        ctrl.publish(lane, q);
         ++here.net;
+      } else {
+        auto& g = here.generation;
+        here.net += exact.write(g, g.probe(w.codes[i]), i, {}, after.value);
       }
-    } else {
-      before = edit_exact(work, here, nullptr, w, i, edit);
     }
-    if constexpr (report)
-      w.answer(i, before);
-  }
+  for (unsigned base = first / 64 * 64; base < w.size; base += 64)
+    for (auto m = ~absent[base / 64] & rows(base) & ~ones(base < first ? first - base : 0); m;
+         m &= m - 1) {
+      const unsigned i = base + first_bit(m);
+      auto& layout = format(i);
+      if (matches(i, layout)) [[likely]]
+        replace(i, layout);
+      else
+        exact.apply(changes[from(i)], nullptr, i, edit);
+    }
   // A moving range can still have released pages or a second
   // authority. Never relocate keys while predictions remain live.
   if constexpr (!moving && !std::is_same_v<Edit, AssignmentEdit>)

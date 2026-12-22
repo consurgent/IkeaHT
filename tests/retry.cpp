@@ -5,7 +5,9 @@
 #include <ikea/ht.hpp>
 #include <new>
 #include <numeric>
+#include <random>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "check.hpp"
@@ -127,22 +129,20 @@ void interrupted_bucket(bool split) {
     CHECK(rows.found[i] && rows.values[i] == (i ? 300 + i : 1));
   // The second row still needs a back allocation. Never repeat the
   // modifier after its first invocation even when the commit fails.
-  unsigned calls = 0, done = 0;
+  unsigned calls = 0;
+  Failures failures;
   auto inc = [&](unsigned, Answer a) noexcept {
     CHECK(a.found);
     ++calls;
     return Answer{a.value + 1, true};
   };
   fail_array = true;
-  failed = false;
-  try {
-    owner.write<false>(rows.view(40), false, done, inc);
-  } catch (const std::bad_alloc&) {
-    failed = true;
-  }
-  CHECK(failed && done == 1 && calls == 2);
+  owner.write<false>(rows.view(40), false, failures, inc);
+  CHECK(!fail_array && failures.error && failures.count == 1 && calls == 40);
+  CHECK(rows.found[1] == Wave::failed);
   owner.read(rows.view(40));
-  CHECK(rows.values[0] == 2 && rows.values[1] == 301);
+  for (unsigned i = 0; i < 40; ++i)
+    CHECK(rows.found[i] && rows.values[i] == (i > 1 ? 301 + i : i ? 301 : 2));
   // Keep the first committed value across retry in one case and erase it
   // in the other. The destination is no longer empty despite prefix zero.
   auto keep = [split](unsigned i) { return i % 9 != 0 || (split && i == 0); };
@@ -151,15 +151,15 @@ void interrupted_bucket(bool split) {
     CHECK(a.found);
     return Answer{a.value + 100, keep(i)};
   };
-  owner.write<true>(rows.view(40), false, done, change);
+  owner.write<true>(rows.view(40), false, failures, change);
   unsigned live = split ? 36 : 35;
-  CHECK(done == 40 && calls == 42 && store.size() == live);
+  CHECK(failures.count == 1 && calls == 80 && store.size() == live);
   while (owner.maintain()) {}
   CHECK(!dest->source && dest->population == live);
   owner.read(rows.view(40));
   for (unsigned i = 0; i < 40; ++i) {
     CHECK(bool(rows.found[i]) == keep(i));
-    CHECK(rows.values[i] == (keep(i) ? (i ? 400 + i : 102) : 0));
+    CHECK(rows.values[i] == (keep(i) ? (i > 1 ? 401 + i : i ? 401 : 102) : 0));
   }
   CHECK(dest->values.outliers() == 35);
 }
@@ -272,6 +272,125 @@ void partial_handoff() {
   CHECK(verify.outcome() && verify.outcome().delivered == n && t.unfreeze(3));
 }
 
+// Compare whole waves with one request at a time. Mix every kind of edit
+// over repeated keys, shared fingerprints, wide fields and full buckets,
+// before, during and after migrations. An allocation can fail at any
+// row. It costs that request alone and leaves its key as it was.
+void waves(unsigned seed) {
+  std::mt19937_64 random(seed);
+  Store store({.seed = seed}, true);
+  Owner owner(store);
+  std::vector<Word> crowded(1200), broad(60000);
+  for (unsigned i = 0; i < crowded.size(); ++i)
+    crowded[i] = (i % 16 * 60) | (i % 3 << 13) | (Word(i % 97 ? i / 48 : i << 20) << 24);
+  for (auto& code : broad)
+    code = random() >> 20;
+  std::unordered_map<Word, Word> truth;
+  auto lookup = [&](Word code) {
+    auto p = truth.find(code);
+    return p == truth.end() ? Answer{} : Answer{p->second, true};
+  };
+  unsigned rows = 0, hits = 0, lost = 0, moving = 0, crossing = 0;
+  for (unsigned round = 0; round < 4000; ++round) {
+    const auto& keys = random() % 3 ? broad : crowded;
+    const unsigned n = 1 + random() % wave_limit;
+    const size_t span = 1 + random() % keys.size();
+    // Fill, then drain. Change the usual width of a value to repack.
+    const unsigned phase = round / 500, fill = phase % 4 < 2 ? 90 : 35;
+    const Word limit = phase % 2 ? 60000 : 100;
+    const unsigned kind = random() % 100 < fill ? random() % 2 : 2;
+    Scratch data{};
+    std::array<Word, wave_limit> operands;
+    std::array<unsigned, wave_limit> calls{};
+    for (unsigned i = 0; i < n; ++i) {
+      data.codes[i] = keys[random() % span];
+      data.values[i] = operands[i] = random() % 23 ? random() % limit : random();
+    }
+    auto after = [&](unsigned i, Answer before) noexcept {
+      auto next = kind ? before.value + operands[i] : operands[i];
+      return kind == 2 || (kind && next % 7 == 0) ? Answer{} : Answer{next, true};
+    };
+    if (auto* g = store.current.get(); g && g->source) {
+      ++moving;
+      for (unsigned i = 0; i < n; ++i)
+        crossing += g->source->location(data.codes[i]) == Location::crossing;
+    }
+    Failures failures;
+    auto run = [&](auto report) {
+      constexpr bool replies = decltype(report)::value;
+      if (kind == 0)
+        owner.write<replies>(data.view(n), true, failures, AssignmentEdit{data.values});
+      else if (kind == 1)
+        owner.write<replies>(data.view(n), false, failures, [&](unsigned i, Answer a) noexcept {
+          ++calls[i];
+          return after(i, a);
+        });
+      else
+        owner.write<replies>(data.view(n), false, failures, Erasure{});
+    };
+    const bool report = random() % 2, armed = store.current && random() % 2;
+    fail_array = armed;
+    report ? run(std::true_type{}) : run(std::false_type{});
+    CHECK(failures.count == (armed && !fail_array) && bool(failures.error) == failures.count);
+    fail_array = false;
+    unsigned failed = 0;
+    for (unsigned i = 0; i < n; ++i) {
+      auto before = lookup(data.codes[i]);
+      hits += before.found;
+      CHECK(calls[i] == (kind == 1));
+      if (data.found[i] == Wave::failed) {
+        ++failed;
+        continue;
+      }
+      CHECK(!report || (data.values[i] == before.value && data.found[i] == before.found));
+      if (auto a = after(i, before); a.found)
+        truth[data.codes[i]] = a.value;
+      else
+        truth.erase(data.codes[i]);
+    }
+    CHECK(failed == failures.count && store.size() == truth.size());
+    rows += n;
+    lost += failed;
+    if (random() % 4)
+      owner.assist(1 + random() % 8);
+  }
+  CHECK(hits > rows / 4 && hits < rows * 3 / 4);
+  CHECK(moving > 300 && crossing > 10000 && lost);
+  for (auto* keys : {&crowded, &broad})
+    for (auto code : *keys) {
+      Scratch data;
+      data.codes[0] = code;
+      owner.read(data.view(1));
+      auto a = lookup(code);
+      CHECK(data.found[0] == a.found && data.values[0] == a.value);
+    }
+}
+
+// Without its first storage the table can hold nothing. Every request
+// of the packet fails and the next packet starts again.
+void first_storage(unsigned workers) {
+  ht::table<unsigned> t({.seed = 7, .workers = workers});
+  std::vector<unsigned> keys;
+  for (unsigned key = 0; keys.size() < 3; ++key)
+    if (t.routing()(key) == workers - 1)
+      keys.push_back(key);
+  for (bool fail : {true, false}) {
+    unsigned seen = 0;
+    fail_generation = fail;
+    auto h = t.prepare();
+    h.bind(ht::op::set, [&](auto r) { seen += !r.found; })(keys);
+    h.close();
+    while (t.pending())
+      for (unsigned i = 0; i < workers; ++i)
+        t.progress(i);
+    auto end = h.outcome();
+    unsigned expected = fail ? 0 : 3;
+    CHECK(!fail_generation && bool(end.execution_error) == fail && end.submitted == 3);
+    CHECK(end.processed == expected && end.delivered == expected && seen == expected);
+    CHECK(t.size() == expected);
+  }
+}
+
 void failed_packet(bool report, unsigned width, bool local = false, bool combined = false) {
   ht::table<unsigned, unsigned> t({.seed = 7,
                                    .probe_width = width,
@@ -297,8 +416,8 @@ void failed_packet(bool report, unsigned width, bool local = false, bool combine
       report ? t.prepare([&](ht::completion c) noexcept { end = std::move(c); }) : t.prepare();
   unsigned calls = 0;
   auto change = [&](unsigned, bool found, unsigned& value) noexcept {
-    CHECK(found);
-    value = ++calls == 1 ? 2 : ~0u;
+    CHECK(found && value == (calls ? 2u : 1u));
+    value = ++calls == 2 ? ~0u : calls + 1;
   };
   unsigned repeated[] = {key, key, key};
   if (combined) {
@@ -308,14 +427,14 @@ void failed_packet(bool report, unsigned width, bool local = false, bool combine
   fail_array = true;
   if (report)
     edit.bind(ht::op::modify, change, [combined](auto r) {
-      CHECK(!r.index && r.value == 1);
+      CHECK((!r.index && r.value == 1) || (r.index == 2 && r.value == 2));
       if (combined)
         throw 17;
     })(repeated);
   else
     edit.bind(ht::op::modify, change)(repeated);
-  // Another packet must see exactly the committed prefix.
-  edit.bind(ht::op::get, [](auto r) { CHECK(r.found && r.index == 3 && r.value == 2); })(key);
+  // Only the second edit fails. Everything after it sees the first.
+  edit.bind(ht::op::get, [](auto r) { CHECK(r.found && r.index == 3 && r.value == 4); })(key);
   edit.close();
   CHECK(fail_array != local);
   drain();
@@ -326,10 +445,17 @@ void failed_packet(bool report, unsigned width, bool local = false, bool combine
     CHECK(edit.outcome().submission_error == end.submission_error);
   } else
     end = edit.outcome();
-  CHECK(!fail_array && end.execution_error && calls == 2);
+  CHECK(!fail_array && end.execution_error && calls == 3);
   CHECK(bool(end.callback_error) == combined);
   CHECK(end.submission_error == (combined ? ht::rejection::unequal_columns : ht::rejection::none));
-  CHECK(end.submitted == 4 && end.processed == 2 && end.delivered == (report ? 2u : 1u));
+  CHECK(end.submitted == 4 && end.processed == 3 && end.delivered == (report ? 3u : 1u));
+  // Each box is reused. None may carry the failure into a later reply.
+  for (unsigned i = 0; i < 2; ++i) {
+    auto later = t.prepare([](ht::completion c) noexcept { CHECK(c && c.processed == 1); });
+    later.bind(ht::op::set)(key, i);
+    later.close();
+    drain();
+  }
 }
 
 void optional_reconstruction() {
@@ -361,6 +487,10 @@ int main() {
   interrupted_bucket(true);
   automatic_failure();
   partial_handoff();
+  for (unsigned seed = 1; seed <= 6; ++seed)
+    waves(seed);
+  first_storage(1);
+  first_storage(2);
   for (bool report : {true, false}) {
     failed_packet(report, 3, true);
     failed_packet(report, 8);

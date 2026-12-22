@@ -6,7 +6,6 @@
 #include <atomic>
 #include <bit>
 #include <cassert>
-#include <exception>
 #include <memory>
 #include <stdexcept>
 #ifndef __wasm__
@@ -34,7 +33,7 @@ class Port {
     Fragment fragment = Fragment::last;
     bool grouped = false;
     index_type index = 0;  // A scan has one index for all its fragments.
-    std::exception_ptr error;
+    Failures failures;
     Word *codes, *values;
     index_type* positions;
     uint8_t* found;
@@ -121,10 +120,10 @@ class Port {
         fragment(lane, b, owner);
       } else {
         unsigned n = std::min(probe_width, b.count - b.done);
-        auto done = b.op->execute(owner, b.wave(b.done, n), b.error);
-        b.done += done;
-        owner.assist(std::max(1u, done));
-        if (b.done < b.count && !b.error)
+        b.op->execute(owner, b.wave(b.done, n), b.failures);
+        b.done += n;
+        owner.assist(n);
+        if (b.done < b.count)
           return true;
       }
       if (b.fragment != Fragment::more)
@@ -143,7 +142,6 @@ class Port {
       if (b.signal.load(std::memory_order_acquire) != Signal::replied)
         continue;
       auto& s = b.op->session;
-      auto& state = s.status;
       if (b.op->reply == Reply::scan) {
         b.op->deliver(b.wave(0, b.done), b.index);
         if (b.fragment == Fragment::more) {
@@ -157,7 +155,7 @@ class Port {
       } else if (b.grouped) {
         // Only nonthrowing reads are reducible. The frame takes
         // responsibility for accounting and the user callback.
-        assert(b.op->reply == Reply::lookup && b.done == b.count && !b.error);
+        assert(b.op->reply == Reply::lookup && !b.failures.count);
         unsigned begin = 0;
         while (begin < b.done) {
           auto bits = b.tickets[begin / 64] >> (begin % 64);
@@ -172,14 +170,10 @@ class Port {
             b.op->deliver(rows, 0, b.positions + begin);
           begin += n;
         }
-      } else {
-        if (b.error) {
-          if (!state.execution_error)
-            state.execution_error = b.error;
-          b.error = nullptr;
-        }
+      } else if (b.failures.count)
+        b.op->settle(b.wave(0, b.done), 0, b.positions, b.failures);
+      else
         b.op->deliver(b.wave(0, b.done), 0, b.positions);
-      }
       --s.outstanding;
       if (lane.claimed-- == depth)
         --full;

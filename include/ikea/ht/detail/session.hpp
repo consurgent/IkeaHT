@@ -30,7 +30,7 @@ class Owner;
 class Worker;
 struct Session;
 // The binding fixes the reply shape for its entire lifetime. A receipt
-// carries only the committed count and any execution error.
+// carries only the number of requests and any failures.
 enum class Reply : uint8_t { receipt, previous, lookup, scan };
 
 struct Command {
@@ -41,23 +41,22 @@ struct Command {
   Command(Session& s, Reply r, bool values) : session(s), reply(r), takes_values(values) {}
   virtual ~Command() = default;
 
-  // Execute on the owner. A failing write still owes the producer
-  // the replies for its committed prefix. Only the producer can
-  // charge that prefix to the session.
-  unsigned execute(Owner& owner, Wave w, std::exception_ptr& error) const noexcept {
-    unsigned done = 0;
+  // Execute on the owner. Requests fail one at a time, except that
+  // none can commit without the table's first storage. Only the producer
+  // can charge the outcome to the session.
+  void execute(Owner& owner, Wave w, Failures& failures) const noexcept {
     try {
-      apply(owner, w, done);
+      apply(owner, w, failures);
     } catch (...) {
-      if (!error)
-        error = std::current_exception();
+      for (unsigned i = 0; i < w.size; ++i)
+        failures.add(w, i);
     }
-    return done;
   }
+  void settle(Wave, index_type, const index_type*, Failures&) noexcept;
   void deliver(Wave, index_type, const index_type* = nullptr, const uint8_t* = nullptr) noexcept;
 
  private:
-  virtual void apply(Owner&, Wave, unsigned&) const = 0;
+  virtual void apply(Owner&, Wave, Failures&) const = 0;
   virtual unsigned visit(Wave, index_type, const index_type*, const uint8_t*) noexcept = 0;
 };
 
@@ -142,6 +141,25 @@ inline void Command::deliver(Wave w, index_type base, const index_type* position
   auto n = visit(w, base, positions, from);
   auto& count = session.status.delivered;
   count = std::min(count, UINT64_MAX - n) + n;
+}
+
+// Deliver around the failed requests. They count as submitted, never as
+// processed, and have no result.
+[[gnu::noinline]] inline void Command::settle(Wave w, index_type base, const index_type* positions,
+                                              Failures& failures) noexcept {
+  auto& error = session.status.execution_error;
+  if (!error)
+    error = failures.error;
+  if (reply == Reply::receipt) {
+    w.size -= failures.count;
+    deliver(w, base);
+  } else
+    for (unsigned i = 0, n; i < w.size; i += n + 1) {
+      auto* row = w.found + i;
+      n = unsigned(std::find(row, w.found + w.size, Wave::failed) - row);
+      deliver({w.codes + i, w.values + i, row, n}, base + i, positions ? positions + i : nullptr);
+    }
+  failures = {};
 }
 
 template <class Finish>

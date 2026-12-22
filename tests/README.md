@@ -21,7 +21,7 @@ implementation. Start with the one that describes the behavior in question.
 | Can the example drain when startup or submission fails? | [Partial launch, early exit, unwinding and safe delivery](driver.cpp) exercise the [parallel driver](../examples/drivers.hpp) |
 | Can workers divide a scan or stop one without losing later work? | [Partition coverage, stopping and invalidation](scan.cpp), [credit reuse across owners](team.cpp) |
 | Does growth preserve answers? When does the table buy another byte? | [Generation changes, isolated exceptions and stopped replacements](growth.cpp) |
-| What happens when allocation fails during delivery or migration? | [Injected failures, accepted prefixes, retry and handoff](retry.cpp) |
+| What happens when allocation fails during delivery or migration? | [Injected failures, whole waves against a reference, retry and handoff](retry.cpp) |
 | Can a second translation unit safely take over? | [Produce](consumer/build.cpp) and [finish](consumer/main.cpp) with a live session, then reassign during growth and read after freeze. Link in both orders. |
 | Are the storage primitives exact? | [Reversibility, masks, collisions and edits](geometry.cpp), [packing, live counts, back yards and pages](storage.cpp), [lane selection and migration](transfer.cpp) |
 

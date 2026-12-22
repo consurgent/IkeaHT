@@ -101,10 +101,11 @@ void lane_masks() {
           return i;
       for (unsigned i = 0; i < 32; ++i)
         if (!(live & (1u << i)))
-          return i;
-      return 0u;
+          return i + 32;
+      return 32u;
     };
-    CHECK(c.preferred(q) == expected());
+    auto lane = c.preferred(q);
+    CHECK(lane % 32 == expected() % 32 && (lane < 32) == (hits != 0));
     CHECK(c.matches(q) == hits && c.vacant() == ~live);
     for (unsigned i = 0; i < 32; ++i) {
       CHECK(c.occupied(i) == bool(live & (1u << i)));
@@ -173,10 +174,10 @@ void backfill() {
     Scratch rows;
     for (unsigned i = 0; i < 256; ++i)
       rows.codes[i] = code(i + 32);
-    unsigned done = 0;
-    edit_wave<true, false>(work, g, nullptr, rows.view(256), done, Erasure{});
-    CHECK(done == 256 && g.population == 186);
-    for (unsigned i = 0; i < done; ++i)
+    Failures failures;
+    edit_wave<true, false>(work, g, nullptr, rows.view(256), failures, Erasure{});
+    CHECK(!failures.count && g.population == 186);
+    for (unsigned i = 0; i < 256; ++i)
       CHECK(rows.found[i] && rows.values[i] == i + 32);
     CHECK(!stale.maybe() && !stale.ctrl->vacant());
     CHECK(g.at(1).size() == 154 && g.values.outliers() == 1);
@@ -194,7 +195,8 @@ void backfill() {
 
 // All addresses in an edit wave can be chosen before any edits take
 // effect. Force a contested vacancy, a false fingerprint, a deletion
-// and a move to overflow before the next use of the same key.
+// and a move to overflow before the next use of the same key. Only the
+// edits of one key have an order.
 void ordered_edits() {
   for (bool half : {false, true}) {
     Layout layout(1, half);
@@ -208,16 +210,17 @@ void ordered_edits() {
     Overflow::Work work;
     auto run = [&](const auto& codes, const auto& edits, const auto& prior) {
       Scratch data;
-      unsigned n = unsigned(codes.size()), calls = 0, done = 0;
+      unsigned n = unsigned(codes.size()), calls = 0;
+      Failures failures;
       std::copy(codes.begin(), codes.end(), data.codes);
-      edit_wave<true, false>(work, g, nullptr, data.view(n), done,
+      edit_wave<true, false>(work, g, nullptr, data.view(n), failures,
                              [&](unsigned i, Answer before) noexcept {
-                               CHECK(i == calls && before.value == prior[i]);
+                               CHECK(before.value == prior[i]);
                                CHECK(before.found == (prior[i] != 0));
                                ++calls;
                                return Answer{edits[i], edits[i] != 0};
                              });
-      CHECK(calls == n && done == n);
+      CHECK(calls == n && !failures.count);
       for (unsigned i = 0; i < n; ++i) {
         CHECK(data.values[i] == prior[i]);
         CHECK(data.found[i] == (prior[i] != 0));
