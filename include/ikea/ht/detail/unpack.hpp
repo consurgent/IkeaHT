@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <bit>
 #if defined(__AVX512BW__)
 #include <immintrin.h>
 #endif
@@ -72,7 +71,7 @@ struct Decoder {
       auto high = _mm512_sll_epi64(q, _mm_cvtsi32_si128(origin.shift));
       // Compact in registers. Some cores, notably Zen 4, pay much
       // more for the memory form of compress. Write exactly n rows.
-      auto n = std::popcount(unsigned(live));
+      auto n = popcount(unsigned(live));
       auto output = __mmask8(ones(n));
       _mm512_mask_storeu_epi64(codes, output,
                                _mm512_maskz_compress_epi64(live, _mm512_or_si512(low, high)));
@@ -83,7 +82,7 @@ struct Decoder {
     }
 #else
     for (; mask; mask &= mask - 1) {
-      auto row = at(std::countr_zero(mask));
+      auto row = at(countr_zero(mask));
       *codes++ = row.code;
       *values++ = row.value;
     }

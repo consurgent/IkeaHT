@@ -3,7 +3,6 @@
 #pragma once
 
 #include <algorithm>
-#include <bit>
 #include <stdexcept>
 
 #include "word.hpp"
@@ -34,7 +33,14 @@ class Permutation {
  public:
   explicit constexpr Permutation(Word seed)
       : multiplier(uint32_t(scatter(seed)) | 1), undo(inverse(multiplier)) {}
+#if IKEAHT_CXX20
   bool operator==(const Permutation&) const = default;
+#else
+  constexpr bool operator==(const Permutation& other) const noexcept {
+    return multiplier == other.multiplier && undo == other.undo;
+  }
+  constexpr bool operator!=(const Permutation& other) const noexcept { return !(*this == other); }
+#endif
   constexpr Word operator()(Word key) const {
     auto x = key ^ (key >> 13);
     x ^= x >> 26;
@@ -61,8 +67,8 @@ struct Layout {
       : regions(r),
         buckets(half ? expanded : regular),
         mask(r * regular - 1),
-        shift(std::bit_width(mask)) {
-    if (!std::has_single_bit(r) || r > max_regions)
+        shift(bit_width(mask)) {
+    if (!has_single_bit(r) || r > max_regions)
       throw std::length_error("unsupported front yard size");
   }
 
@@ -76,7 +82,7 @@ struct Layout {
     Word need = std::max<Word>(workers, count / per + (count % per != 0));
     if (need > max_regions)
       throw std::length_error("IkeaHT reservation is too large");
-    unsigned r = std::bit_ceil(unsigned(need));
+    unsigned r = bit_ceil(unsigned(need));
     return {r, count > Word(r) * regular * target};
   }
   constexpr size_t groups() const { return size_t(regions) * buckets; }
@@ -122,12 +128,19 @@ struct Layout {
 // distributes one period, then repeats the same assignment for children.
 struct Assignment {
   unsigned workers, period;
+#if IKEAHT_CXX20
   bool operator==(const Assignment&) const = default;
+#else
+  constexpr bool operator==(const Assignment& other) const noexcept {
+    return workers == other.workers && period == other.period;
+  }
+  constexpr bool operator!=(const Assignment& other) const noexcept { return !(*this == other); }
+#endif
   unsigned owner(Word code) const {
     auto stripe = unsigned(code >> Layout::region_bits) & (period - 1);
     // The period is the region count of a generation, always a power
     // of two. The team size itself need not be a power of two.
-    return unsigned((Word(stripe) * workers) >> std::countr_zero(period));
+    return unsigned((Word(stripe) * workers) >> countr_zero(period));
   }
   unsigned boundary(unsigned worker) const {
     return unsigned((Word(worker) * period + workers - 1) / workers);

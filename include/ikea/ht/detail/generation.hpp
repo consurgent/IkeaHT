@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <cassert>
 #include <limits>
 #include <memory>
@@ -69,12 +68,9 @@ class Generation {
   Census keys, values;
   std::atomic<size_t> population = 0;
 
- private:
   // Every owner updates the population. Keep it off the line with the
   // addresses that each of them needs on every wave.
-  [[maybe_unused]] byte apart[64 - sizeof(population)];
-
- public:
+  byte apart[64 - sizeof(population)];
   std::unique_ptr<Generation> source;
 
   // Apply net changes once per turn, including a committed prefix on
@@ -117,7 +113,7 @@ class Generation {
     auto free = p.ctrl->vacant();
     if (!free || !packing.key.fits(p.suffix()) || !packing.value.fits(value))
       return false;
-    auto lane = std::countr_zero(free);
+    auto lane = countr_zero(free);
     packing.write(p.slot(lane, packing), p.suffix(), value);
     p.ctrl->publish(lane, p.q);
     return true;
@@ -142,7 +138,7 @@ class Generation {
     // odd origins with residue zero and even origins with residue two.
     unsigned digit = bucket % 3, base = 2 * (bucket / 3);
     unsigned odd = digit == 1 ? ~thirds(in, 1) : digit == 2 ? ~0u : 0;
-    unsigned upper = fp_bit(in, std::bit_width(layout.mask) - layout.shift);
+    unsigned upper = fp_bit(in, bit_width(layout.mask) - layout.shift);
     auto child = [&](unsigned r, unsigned b, unsigned m) {
       auto n = send(r, b, m & ~odd);
       return n + send(r, b + 1, m & odd);
@@ -200,7 +196,7 @@ class Generation {
     // latter consults an old summary, before its page is retired.
     bool partial = r.open & (offset == r.prefix);
     bool residual = bool(r.back.size()) & (offset < r.prefix);
-    if ((partial | residual) && (partial || ctrl[b].maybe(code >> layout.shift))) [[unlikely]]
+    IKEAHT_IF_UNLIKELY ((partial | residual) && (partial || ctrl[b].maybe(code >> layout.shift)))
       return Location::crossing;
     return offset >= r.prefix ? Location::source : Location::destination;
   }
@@ -224,7 +220,7 @@ class Generation {
   // match cannot rule out another front slot or an overflow record.
   Position locate(Probe p, Word code, unsigned mask) const noexcept {
     while (mask) {
-      auto i = unsigned(std::countr_zero(mask));
+      auto i = unsigned(countr_zero(mask));
       if (packing.suffix(p.slot(i, packing)) == p.suffix())
         return {i};
       mask &= mask - 1;
@@ -268,7 +264,7 @@ class Generation {
         lane &= ~Ctrl::summary;
     for (size_t j = 0; j < yard.group_count(); ++j)
       for (auto m = yard.occupied(j); m; m &= m - 1) {
-        auto e = yard.entry(j, std::countr_zero(m));
+        auto e = yard.entry(j, countr_zero(m));
         auto p = probe(e->code);
         if (insert_front(p, e->value))
           yard.erase(e);
@@ -342,7 +338,7 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
                     packing == dst.packing;
   while (r.prefix < n && budget > 0) {
     unsigned b = first + r.prefix;
-    budget -= 1 + std::popcount(occupied(b));
+    budget -= 1 + popcount(occupied(b));
     r.open = true;
     if (compatible) {
       auto moved = split(i, b, dst);
@@ -351,7 +347,7 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
     }
     auto rows = decoder(i, b);
     for (unsigned m = occupied(b); m; m &= m - 1) {
-      auto lane = std::countr_zero(m);
+      auto lane = countr_zero(m);
       transfer(rows.at(lane));
       ctrl[b].erase(lane);
     }
@@ -370,7 +366,7 @@ inline void Generation::move(unsigned i, Generation& dst, Overflow::Work& work, 
   // lookup once its last live tag has been removed.
   while (r.spill < r.back.group_count() && budget > 0) {
     for (auto m = r.back.occupied(r.spill); m; m &= m - 1) {
-      auto e = r.back.entry(r.spill, std::countr_zero(m));
+      auto e = r.back.entry(r.spill, countr_zero(m));
       auto x = *e.record;
       transfer(x);
       erase(probe(x.code), x.code, {Position::absent, e});

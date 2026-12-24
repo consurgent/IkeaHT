@@ -53,7 +53,7 @@ inline constexpr bool has_operand = !std::is_void_v<V> && (std::is_same_v<Action
 
 template <class K, class V, class Action, class Edit, class Result>
 class Operation final : public Command {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) || !__has_cpp_attribute(no_unique_address)
   Edit edit;
   Result visitor;
 #else

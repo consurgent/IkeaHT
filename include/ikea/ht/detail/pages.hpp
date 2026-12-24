@@ -3,7 +3,6 @@
 #pragma once
 
 #include <algorithm>
-#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <limits>
@@ -13,6 +12,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+
+#include "bit.hpp"
 
 namespace ikea::ht::detail {
 using std::byte;
@@ -71,7 +72,7 @@ class Pages {
 #if defined(__linux__) && defined(MADV_POPULATE_WRITE) && defined(MAP_ANONYMOUS)
     assert(offset <= bytes && length <= bytes - offset);
     static const size_t page = size_t(sysconf(_SC_PAGESIZE));
-    if (mapped && std::has_single_bit(page) && (offset | length) % page == 0)
+    if (mapped && has_single_bit(page) && (offset | length) % page == 0)
       return madvise(reinterpret_cast<byte*>(first) + offset, length, MADV_POPULATE_WRITE) == 0;
 #else
     (void)offset;
@@ -88,7 +89,7 @@ class Pages {
 #if defined(MAP_ANONYMOUS) && defined(MADV_DONTNEED) && !defined(__wasm__)
     if (mapped) {
       static const size_t page = size_t(sysconf(_SC_PAGESIZE));
-      if (std::has_single_bit(page) && page <= quantum) {
+      if (has_single_bit(page) && page <= quantum) {
         size_t from = cursor + (size_t(0) - cursor) % page;
         size_t to = end - end % page;
         if (to <= from)

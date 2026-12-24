@@ -3,7 +3,11 @@
 Run `make -j4 test examples` from the repository root, or use the
 [CMake build](../docs/Integration.md#testing-a-build). It takes a few
 seconds after compiling and needs no Boost, Python or input files.
-Set `CXX` to the compiler under test.
+Set `CXX` to the compiler under test. Make uses C++20 by default.
+Run `make -j4 STD=17 test examples` for C++17 and `make STD=17 diagnostics`
+to check invalid clients. The C++17 executables go in `build/cxx17/`
+unless you override `BUILD`. Both `diagnostics.py` and `mutate.py` accept
+`--std 17` when invoked directly.
 
 Each suite states one property and tries hard to break it.
 

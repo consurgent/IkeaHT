@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 CXXFLAGS ?= -O3
-BUILD ?= build
-CXXSTD := -std=c++20 -pthread
+STD ?= 20
+BUILD ?= $(if $(filter 20,$(STD)),build,build/cxx$(STD))
+CXXSTD := -std=c++$(STD) -pthread
 WARN := -Wall -Wextra -Wpedantic
 TARGET ?= -march=native
 .PHONY: all help test examples bench diagnostics mutants format format-check dist
@@ -11,7 +12,7 @@ all: test examples
 
 help:
 	@printf '%s\n' \
-	  'make              Run the tests and examples (C++20 and threads)' \
+	  'make              Run the tests and examples (C++20 and threads, STD=17 for C++17)' \
 	  'make bench        Compare the working tree with the last commit in a minute' \
 	  'make mutants      Break the headers at random and see if the tests notice' \
 	  'make diagnostics  Check that invalid clients fail to compile, and why' \
@@ -50,13 +51,13 @@ $(BUILD)/consumer-forward $(BUILD)/consumer-reverse:
 	$(CXX) $(CXXSTD) $(CXXFLAGS) $(TARGET) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 bench:
-	python3 bench/bench.py
+	python3 bench/bench.py --std "$(STD)"
 
 mutants:
-	python3 tests/mutate.py
+	python3 tests/mutate.py --std "$(STD)"
 
 diagnostics:
-	python3 tests/diagnostics.py --cxx "$(CXX)"
+	python3 tests/diagnostics.py --cxx "$(CXX)" --std "$(STD)"
 
 SOURCES := $(HEADERS) $(wildcard tests/*pp tests/consumer/*pp examples/*pp bench/*pp)
 format:

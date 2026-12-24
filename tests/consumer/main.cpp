@@ -11,7 +11,10 @@ static_assert(!ht::version.empty());
 int main() {
   // The final buffered row starts a half step in this translation
   // unit. Reassign with the two generations still active.
-  Index t({.initial_capacity = rows - 1, .seed = 42});
+  ht::config options;
+  options.initial_capacity = rows - 1;
+  options.seed = 42;
+  Index t(options);
   bool finished = false;
   auto pending = build(t, finished);
   pending.close();

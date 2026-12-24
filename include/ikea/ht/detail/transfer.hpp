@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <bit>
 #include <cstring>  // IWYU pragma: keep  (scalar lane copies)
 #if defined(__BMI2__)
 #include <immintrin.h>
@@ -31,10 +30,10 @@ inline unsigned fp_bit(const Ctrl& in, unsigned bit) noexcept {
 // mover, which can fill holes or allocate back storage.
 inline unsigned append_packed(Ctrl& in, const byte* input, unsigned bits, Ctrl& out, byte* output,
                               unsigned stride) noexcept {
-  unsigned start = std::bit_width(~out.vacant());
+  unsigned start = bit_width(~out.vacant());
   if (!bits || start == 32)
     return 0;
-  unsigned count = std::popcount(bits);
+  unsigned count = popcount(bits);
   if (count > 32 - start) {
     count = 32 - start;
     bits = first_lanes(bits, count);
@@ -59,7 +58,7 @@ inline unsigned append_packed(Ctrl& in, const byte* input, unsigned bits, Ctrl& 
       auto bytes = _mm512_maskz_loadu_epi8(lanes, input + i * stride);
       // Keep compression separate from the store. A memory destination
       // is particularly expensive on Zen 4.
-      auto n = std::popcount(lanes);
+      auto n = popcount(lanes);
       auto packed = _mm512_maskz_compress_epi8(lanes, bytes);
       _mm512_mask_storeu_epi8(output, ones(n), packed);
       output += n;
@@ -68,7 +67,7 @@ inline unsigned append_packed(Ctrl& in, const byte* input, unsigned bits, Ctrl& 
   _mm512_store_si512(in.lanes, _mm512_mask_mov_epi16(group, bits, _mm512_and_si512(filter, group)));
 #else
   for (auto m = bits; m; m &= m - 1) {
-    unsigned i = std::countr_zero(m);
+    unsigned i = countr_zero(m);
     // A packed slot fits in 13 bytes. Copy its ends with two fixed
     // widths, allowing overlap within the slot and no access outside.
     const byte* slot = input + i * stride;

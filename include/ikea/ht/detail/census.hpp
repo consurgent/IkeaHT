@@ -28,7 +28,12 @@ inline Field wider(Field a) {
 // admits it. Moving a value within the same class costs no count update.
 // Only rare-path writers and generation planning touch these cache lines.
 class Census {
+#if IKEAHT_CXX20
   std::array<std::atomic<size_t>, 8> bins{};
+#else
+  // Before C++20 a default-constructed atomic has no initialized value.
+  std::array<std::atomic<size_t>, 8> bins{0, 0, 0, 0, 0, 0, 0, 0};
+#endif
   std::atomic<size_t> count{0};
   std::atomic<Word> low{~Word{}}, high{0};
   static constexpr auto relaxed = std::memory_order_relaxed;

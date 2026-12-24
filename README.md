@@ -1,6 +1,6 @@
 # IkeaHT
 
-**IkeaHT is a compact C++20 hash map and set for data-intensive applications.**
+**IkeaHT is a compact hash map and set for data-intensive applications in C++17 and later.**
 It’s header-only. Keys and values have fixed sizes of up to eight bytes each.
 
 In a join, a group-by or a text search, the next key is often ready
@@ -131,12 +131,12 @@ finishing a migration in one go [can take longer](docs/Performance.md#growing).
 ## Build and test
 
 [Version 0.2.0-rc.3](docs/Integration.md) requires a little-endian
-target and consistent target options across translation units.
+target. Use the same C++ standard and target options across translation units.
 The [example](examples/count.cpp) needs only the `include` tree.
 
 ```sh
 mkdir -p build
-c++ -std=c++20 -O3 -pthread -Iinclude examples/count.cpp -o build/count
+c++ -std=c++17 -O3 -pthread -Iinclude examples/count.cpp -o build/count
 ./build/count
 ```
 

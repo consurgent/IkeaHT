@@ -1,6 +1,6 @@
 # Building and integrating IkeaHT
 
-IkeaHT 0.2.0-rc.3 is a header-only C++20 library. The smallest
+IkeaHT is a header-only library for C++17 and later. The smallest
 distribution contains the include tree, [LICENSE](../LICENSE) and
 [NOTICE](../NOTICE). The full distribution adds the [examples](Using.md),
 [tests](../tests/README.md) and [benchmarks](../bench/README.md).
@@ -18,7 +18,7 @@ Linux or macOS, compile the [two-worker example](../examples/parallel.cpp).
 
 ```sh
 mkdir -p build
-c++ -std=c++20 -O3 -pthread -Iinclude examples/parallel.cpp -o build/parallel
+c++ -std=c++17 -O3 -pthread -Iinclude examples/parallel.cpp -o build/parallel
 ./build/parallel
 ```
 
@@ -32,16 +32,32 @@ add_subdirectory(vendor/ikeaht)
 target_link_libraries(query PRIVATE ikea::ht Threads::Threads)
 ```
 
-The target adds the include path and C++20 requirement. It links the
-system `bcrypt` library on MinGW (add `-lbcrypt` when compiling directly).
+The target adds the include path and requires at least C++17. If your
+project relied on IkeaHT to select C++20, set
+`target_compile_features(query PRIVATE cxx_std_20)` explicitly.
+The target also links the system `bcrypt` library on MinGW (add `-lbcrypt`
+when compiling directly).
 An embedded build adds no tests, examples or benchmarks. Building the
 source project on its own enables the [tests](#testing-a-build) by default.
 
+## Choosing the language standard
+
+Arrays and vectors work directly in both modes. To submit part of a column,
+use [`ht::span<const T>`](Reference.md#one-sequence-of-requests).
+In C++20 and later this is `std::span<const T>`. Existing C++20 callers can
+keep using standard spans, constrained declarations and designated initializers.
+
+C++17 uses compiler intrinsics for the bit operations available in C++20.
+With an older compiler that lacks `__builtin_bit_cast`, such as GCC 8–10,
+use trivially default-constructible keys and values. The library then copies
+the bytes into a live object. See [the type rules](Reference.md#choosing-a-representation).
+
 ## Choosing the target
 
-Use **one version and one set of target options** for every translation
-unit that includes IkeaHT in a program. The compiler selects instructions
-at build time. For a heterogeneous fleet, select the baseline supported
+Use **one version, one language standard and one set of target options**
+for every translation unit that includes IkeaHT in a program.
+The compiler selects instructions at build time. For a heterogeneous
+fleet, select the baseline supported
 by every target CPU. For a single deployment, the compiler's native
 target can exploit a wider vector unit.
 
@@ -51,16 +67,17 @@ target can exploit a wider vector unit.
 | GNU Make | `TARGET` defaults to `-march=native` for local checks. Change `BUILD` when changing compiler, target, flags or benchmark dependencies. |
 | Several ISA variants in one application | Confine the table and operations on it to one consistently compiled component. Pass ordinary key and value columns across that boundary. |
 
-Target macros change inline definitions. Letting the linker choose
-between inconsistent definitions violates the one-definition rule.
+The language standard and target macros change inline definitions.
+Letting the linker choose between inconsistent definitions violates the
+one-definition rule.
 Link order cannot make that safe. The package has no runtime dispatcher.
 Inlining, LTO, link order and the actual call sites all affect where hot
 instructions end up.
 
 `ht::version` identifies the source release. The public declarations
-are in `<ikea/ht.hpp>` and `<ikea/ht/types.hpp>`. Names under `detail`
-are implementation details. Interfaces may change before a stable
-release. Recompile all consumers together on upgrade. There is no
+are in `<ikea/ht.hpp>`, `<ikea/ht/types.hpp>` and `<ikea/ht/span.hpp>`.
+Names under `detail` are implementation details. Interfaces may change
+before a stable release. Recompile all consumers together on upgrade. There is no
 stable ABI, persistence format or guarantee of identical routing across
 releases. Save original keys and values for rebuilding an index.
 
@@ -72,17 +89,19 @@ later. The commands work with both single- and multi-configuration
 generators.
 
 ```sh
-cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build/cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17
 cmake --build build/cmake --config Release --parallel 4
 ctest --test-dir build/cmake -C Release --output-on-failure
 ```
 
-With GNU Make, `make -j4 test examples` uses the local target. This
-example tests a baseline x86-64 build on Linux.
+Pass `-DCMAKE_CXX_STANDARD=20` to test C++20. With GNU Make,
+`make -j4 test examples` uses C++20 and the local target. Set `STD=17`
+for C++17. The default build directories are separate. This example
+tests a baseline x86-64 build on Linux.
 
 ```sh
-make -j4 CXX=g++ TARGET=-march=x86-64 BUILD=build/baseline test examples
-make CXX=g++ diagnostics
+make -j4 CXX=g++ STD=17 TARGET=-march=x86-64 BUILD=build/baseline test examples
+make CXX=g++ STD=17 diagnostics
 ```
 
 The second command also needs Python. It compiles small client mistakes
@@ -96,32 +115,35 @@ Python 3.11 and the Boost headers.
 ## What does a linked client cost?
 
 The code size depends on which operations a program binds. These are
-the `.text` bytes of two object files built with `-O3 -march=native`
+the `.text` bytes of two object files built with `-O3 -DNDEBUG -march=native`
 on a Ryzen 9700X.
 
-| Program | Clang 21 | GCC 15 |
-|---|---:|---:|
-| [`examples/count.cpp`](../examples/count.cpp), two operations on one map | 64,930 | 101,987 |
-| [`bench/ikeaht.cpp`](../bench/ikeaht.cpp), every operation, teams and freezing | 88,202 | 114,827 |
+| Program | Clang 21 C++17 | Clang 21 C++20 | GCC 15 C++17 | GCC 15 C++20 |
+|---|---:|---:|---:|---:|
+| [Count](../examples/count.cpp), two operations on one map | 64,695 | 64,521 | 100,849 | 101,955 |
+| [Benchmark](../bench/ikeaht.cpp), every operation, teams and freezing | 88,181 | 87,793 | 115,425 | 113,796 |
 
-[`bench/bench.py`](../bench/README.md) prints the second row for any
-change to the headers. Each further pair of key and value types gets
+[Compare both standards](../bench/README.md#comparing-c-standards) with
+`bench/bench.py . --base-std 20 --std 17` to see the second row on your
+compiler. Each further pair of key and value types gets
 its own copy of the code it uses. So does each lambda, even if its body
 matches another. Binding an operation once and calling it from
 several places costs less than binding the same lambda body twice.
 
 ## Checked configurations
 
-The main targets are x86-64 and AArch64 Linux. The following checks
-describe specific builds. Minimum compiler versions remain open.
+The main targets are x86-64 and AArch64 Linux. The
+[continuous checks](../.github/workflows/check.yml) build both C++17 and
+C++20 on Linux, macOS and Windows. The table also includes earlier C++20
+checks. Minimum compiler versions remain open.
 The [performance guide](Performance.md#how-these-were-measured)
 identifies the machines and flags used for timing.
 
 | Target | Coverage |
 |---|---|
-| Linux x86-64 | GCC 13 and 15 and Clang 18 and 21 with libstdc++. Native tests and examples on a Ryzen 9700X at baseline, v2, v3 and native targets. Address, undefined behavior and thread sanitizers with Clang 21. |
+| Linux x86-64 | C++17 with GCC 8–10 and Clang 10. Both standards with GCC 11, 13 and 15 and Clang 18 and 21, including libc++ and libstdc++ with Clang 21. Native tests and examples on a Ryzen 9700X at baseline, v2, v3 and native targets. Address, undefined behavior and thread sanitizers with Clang 21. |
 | Linux AArch64 | Native tests, examples and benchmarks on Graviton4 with Clang 21. Armv8-A executables from GCC 15 and Clang 21 under QEMU. |
-| macOS Arm64 | Apple Clang 15 and Homebrew Clang 21 with libc++ on M1 Pro. |
+| macOS Arm64 | Both standards with Apple Clang 17 and libc++ on macOS 15. Apple Clang 15 and Homebrew Clang 21 on M1 Pro. |
 | Windows x64 | MSVC 19.44, clang-cl 19.1 and Zig 0.15.2 MinGW clients on [Windows Server 2022](../.github/workflows/windows.yml). |
 | Windows Arm64 | Cross-compiled objects and both consumer link orders with Zig. No runtime check. |
 | WASI | Single-worker tests and both link orders under Wasmtime with WebAssembly exceptions, scalar and SIMD128. Browser and threaded WASM are unverified. |

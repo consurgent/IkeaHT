@@ -8,7 +8,6 @@
 #include <cstring>
 #include <memory>
 #include <optional>
-#include <span>
 #include <utility>
 
 #include "../types.hpp"
@@ -30,11 +29,12 @@ class InputColumn {
   void (*copy)(Word*, const void*, size_t, unsigned) noexcept;
 
  public:
-  template <Payload T>
-  InputColumn(std::span<const T> x) noexcept
+  template <class T>
+  InputColumn(span<const T> x) noexcept
       : input(x.data()),
         count(x.size()),
         copy([](Word* out, const void* source, size_t first, unsigned n) noexcept {
+          static_assert(payload<T>);
           auto* p = static_cast<const T*>(source) + first;
           if constexpr (sizeof(T) == sizeof(Word))
             std::memcpy(out, p, n * sizeof(Word));
@@ -66,7 +66,7 @@ class alignas(64) Worker {
   void local(Command& op, Wave w, index_type index) noexcept {
     Failures failures;
     op.execute(owner, w, failures);
-    if (failures.count) [[unlikely]]
+    IKEAHT_IF_UNLIKELY (failures.count)
       op.settle(w, index, nullptr, failures);
     else
       op.deliver(w, index);
@@ -286,7 +286,7 @@ class alignas(64) Worker {
   template <bool assigned>
   static index_type append(Session& s, Command* const& op, Word key, Word operand = 0) noexcept {
     unsigned i = s.queued;
-    if (i < s.append_limit && s.command == op) [[likely]] {
+    IKEAHT_IF_LIKELY (i < s.append_limit && s.command == op) {
       s.producer.input.codes[i] = key;
       if constexpr (assigned)
         s.producer.input.values[i] = operand;
@@ -302,9 +302,9 @@ class alignas(64) Worker {
     Call guard(*this);
     auto& s = cmd.session;
     index_type index = s.next_index();
-    if (cmd.takes_values && keys.size() != values.size()) [[unlikely]]
+    IKEAHT_IF_UNLIKELY (cmd.takes_values && keys.size() != values.size())
       return s.reject(rejection::unequal_columns);
-    if (keys.size() > no_index - index) [[unlikely]]
+    IKEAHT_IF_UNLIKELY (keys.size() > no_index - index)
       return s.reject(rejection::index_limit);
     if (keys.empty())
       return index;

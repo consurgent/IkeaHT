@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <bit>
 #include <cassert>
 #include <limits>
 #include <memory>
@@ -87,7 +86,7 @@ class Overflow {
       for (size_t n = 0; n < groups; ++n) {
         auto j = (t.home + n) & (groups - 1);
         for (unsigned m = ctrl[j].equal(t.tag); m; m &= m - 1) {
-          auto e = at(j, std::countr_zero(m));
+          auto e = at(j, countr_zero(m));
           if (e->code == code)
             return e;
         }
@@ -100,7 +99,7 @@ class Overflow {
       auto j = t.home & (groups - 1);
       while (true) {
         if (auto free = ctrl[j].equal(0)) {
-          auto e = at(j, std::countr_zero(free));
+          auto e = at(j, countr_zero(free));
           *e.record = item;
           *e.tag = t.tag;
           return;
@@ -118,7 +117,7 @@ class Overflow {
   void advance(Word salt) noexcept {
     auto j = cursor++;
     for (auto m = previous.occupied(j); m; m &= m - 1) {
-      auto e = previous.at(j, std::countr_zero(m));
+      auto e = previous.at(j, countr_zero(m));
       current.put(*e.record, Tag(scatter(e->code ^ salt)));
       *e.tag = 0;
     }
@@ -148,7 +147,8 @@ class Overflow {
         first = &y;
       }
     }
-    void transfer(auto destination) noexcept {
+    template <class F>
+    void transfer(F destination) noexcept {
       while (first) {
         auto& y = pop();
         if (y.previous.groups)

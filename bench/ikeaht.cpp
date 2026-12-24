@@ -7,18 +7,30 @@
 namespace bench {
 namespace {
 namespace ht = ikea::ht;
+// C++20 measurements can include revisions predating ht::span.
+#ifdef __cpp_lib_span
+using std::span;
+#else
+using ht::span;
+#endif
 struct IkeaHT final : Index {
   ht::table<Word, Word> table;
   Gate gate;
   bool settled = false;
 
-  explicit IkeaHT(const Shape& s)
-      : table({.initial_capacity = s.reserve, .seed = s.seed, .workers = s.workers}),
-        gate(s.workers) {}
+  static ht::config options(const Shape& s) {
+    ht::config c;
+    c.initial_capacity = s.reserve;
+    c.seed = s.seed;
+    c.workers = s.workers;
+    return c;
+  }
+  explicit IkeaHT(const Shape& s) : table(options(s)), gate(s.workers) {}
 
   // Every owner opens a handle before the first request and serves its
   // peers until the last answer, even with nothing of its own to submit.
-  void run(unsigned w, const Work& work, auto submit) {
+  template <class F>
+  void run(unsigned w, const Work& work, F submit) {
     auto h = table.prepare(w);
     const bool alone = table.workers() == 1 || table.frozen();
     if (!alone)
@@ -37,7 +49,7 @@ struct IkeaHT final : Index {
   }
 
   void apply(unsigned w, Work& x) override {
-    const auto keys = std::span<const Word>(x.keys), values = std::span<const Word>(x.values);
+    const auto keys = span<const Word>(x.keys), values = span<const Word>(x.values);
     auto send = [&](auto& bound, std::size_t i, std::size_t n) {
       n == 1 ? bound(keys[i]) : bound(keys.subspan(i, n));
     };

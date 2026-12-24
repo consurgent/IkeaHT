@@ -15,7 +15,9 @@ struct InputLost {};
 // Build into a fresh table for each attempt. Increments are not idempotent.
 unsigned build(bool interrupted) {
   constexpr unsigned events[2][4] = {{7, 7, 9, 23}, {7, 9, 23, 7}};
-  ht::table<unsigned, unsigned> counts({.workers = 2});
+  ht::config options;
+  options.workers = 2;
+  ht::table<unsigned, unsigned> counts(options);
   auto results = example::drive(counts, [&](unsigned i, auto& h, const auto& stop) {
     auto add = h.bind(ht::op::modify, [](auto, bool, unsigned& n) noexcept { ++n; });
     for (std::size_t j = 0; j < 4 && !stop; ++j) {

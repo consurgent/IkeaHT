@@ -84,7 +84,7 @@ def attempt(fault, args, sound):
             program = Path(tmp) / test.stem
             command = [
                 args.cxx,
-                "-std=c++20",
+                f"-std=c++{args.std}",
                 "-pthread",
                 "-O1",
                 "-march=native",
@@ -118,6 +118,7 @@ def main():
     )
     parser.add_argument("count", nargs="?", type=int, default=40)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--std", choices=["17", "20", "23"], default="20")
     parser.add_argument("--only", default="", help="part of a header's name")
     parser.add_argument("--cxx", default=os.getenv("CXX", "clang++"))
     suites = [

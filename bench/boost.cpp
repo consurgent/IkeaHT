@@ -25,7 +25,8 @@ struct Counted {
     *used -= n * sizeof(T);
     std::allocator<T>{}.deallocate(p, n);
   }
-  bool operator==(const Counted&) const = default;
+  bool operator==(const Counted& other) const { return used == other.used; }
+  bool operator!=(const Counted& other) const { return !(*this == other); }
 };
 template <template <class...> class Map>
 using Table =
@@ -33,14 +34,15 @@ using Table =
 
 template <class Map>
 struct Base : Index {
-  std::atomic_size_t used{};
+  std::atomic_size_t used{0};
   Map map{typename Map::allocator_type(&used)};
   explicit Base(const Shape& s) {
     if (s.reserve)
       map.reserve(s.reserve);
   }
   // Boost answers each call at once, so a short window only adds a loop.
-  static void rows(const Work& x, auto use) {
+  template <class F>
+  static void rows(const Work& x, F use) {
     x.each(64, [&](std::size_t i, std::size_t n) {
       for (auto j = i; j < i + n; ++j)
         use(j);

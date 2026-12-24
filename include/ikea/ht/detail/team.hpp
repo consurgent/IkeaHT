@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -33,7 +32,7 @@ class Team {
   void install(unsigned count, bool freeze) {
     auto period = store.families();
     if (!store.current && !freeze)
-      period = std::max(period, std::bit_ceil(count));
+      period = std::max(period, bit_ceil(count));
     Assignment next{freeze ? 1u : count, period};
     auto per = Port::charge(next.workers, box_capacity, credits, budget);
     std::vector<Worker> incoming;
@@ -126,7 +125,7 @@ class Team {
   }
 
   bool progress(unsigned i) noexcept {
-    if (i >= count()) [[unlikely]]
+    IKEAHT_IF_UNLIKELY (i >= count())
       contract_violation("progress requires a worker on the current team");
     bool work = workers[i].progress();
     return retire(i) || work;

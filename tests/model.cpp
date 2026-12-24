@@ -24,7 +24,6 @@
 #include <new>
 #include <optional>
 #include <random>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -65,8 +64,13 @@ void* operator new[](size_t n, const std::nothrow_t&) noexcept {
     return nullptr;
   }
 }
-[[gnu::noinline]] void operator delete(void* p) noexcept {
+// Keep the free out of the caller so GCC can check mismatched allocation
+// and deletion there. GCC 8 rejects noinline on the delete overload itself.
+[[gnu::noinline]] static void release_memory(void* p) noexcept {
   std::free(p);
+}
+void operator delete(void* p) noexcept {
+  release_memory(p);
 }
 void operator delete(void* p, size_t) noexcept {
   ::operator delete(p);
@@ -81,7 +85,8 @@ void operator delete[](void* p, const std::nothrow_t&) noexcept {
   ::operator delete(p);
 }
 // A setup call that fails leaves nothing behind, so it can be repeated.
-auto insist(bool faults, auto setup) {
+template <class F>
+auto insist(bool faults, F setup) {
   while (true)
     try {
       Faults library(faults);
@@ -93,7 +98,7 @@ auto insist(bool faults, auto setup) {
 std::map<std::string, std::atomic<unsigned>> reached;
 void reach(const char* state, bool now) {
   if (now)
-    ++reached[state];
+    ++reached.at(state);
 }
 thread_local unsigned here;  // The worker this thread is driving.
 
@@ -132,7 +137,7 @@ struct Stream {
     std::vector<Record> seen;
   };
   ht::table<K, V>& table;
-  const std::span<const Word> keys, common;
+  const ht::span<const Word> keys, common;
   const unsigned worker;
   const bool faults;
   const Word origin;
@@ -149,7 +154,7 @@ struct Stream {
   std::optional<ht::handle<K, V>> handle;
   std::array<std::function<void(std::vector<Row>, bool single)>, scan> submit;
 
-  Stream(ht::table<K, V>& t, std::span<const Word> keys, std::span<const Word> common,
+  Stream(ht::table<K, V>& t, ht::span<const Word> keys, ht::span<const Word> common,
          unsigned worker, bool faults, Word origin, Word seed)
       : table(t),
         keys(keys),
@@ -232,10 +237,11 @@ struct Stream {
 
   // Submit one span or a request at a time. Copies of a binding and
   // different bindings all extend the same sequence.
-  void install(Op op, bool silent, auto bind) {
+  template <class F>
+  void install(Op op, bool silent, F bind) {
     auto issue = insist(faults, bind);
     submit[op] = [this, silent, issue, copy = issue](std::vector<Row> batch, bool single) {
-      constexpr bool paired = requires(K k, Operand v) { issue(k, v); };
+      constexpr bool paired = std::is_invocable_v<decltype(issue), K, Operand>;
       std::vector<K> k;
       std::vector<Operand> v;
       for (auto& row : batch) {
@@ -258,8 +264,8 @@ struct Stream {
         return;
       }
       auto first = rows.size();
-      std::span<const K> ks(k);
-      std::span<const Operand> vs(v);
+      ht::span<const K> ks(k);
+      ht::span<const Operand> vs(v);
       if constexpr (paired)
         if (random() % 16 == 0 && !k.empty()) {
           rejected = true;
@@ -395,12 +401,17 @@ struct Trial {
   Random random;
   const bool faults = random() % 3 == 0;
   const size_t streams = 1 + random() % 6, size = pick<size_t>({20, 3000, 80000, 200000});
-  const ht::config config{.initial_capacity = pick<size_t>({0, 0, size / 3, size}),
-                          .seed = random() | 1,
-                          .probe_width = pick({1u, 3u, 17u, 64u, 256u, 256u}),
-                          .workers = pick({1u, 1u, 2u, 3u, 4u}),
-                          .box_capacity = pick({1u, 7u, 128u, 256u}),
-                          .credits = pick({2u, 4u})};
+  const ht::config config = [&] {
+    ht::config c;
+    c.initial_capacity = pick<size_t>({0, 0, size / 3, size});
+    c.seed = random() | 1;
+    c.probe_width = pick({1u, 3u, 17u, 64u, 256u, 256u});
+    c.workers = pick({1u, 1u, 2u, 3u, 4u});
+    // Include the first word and the first flag on a new cache line.
+    c.box_capacity = pick({1u, 7u, 9u, 65u, 128u, 256u});
+    c.credits = pick({2u, 4u});
+    return c;
+  }();
   const Word origin = pick<Word>({0, 0, Word(5) << 40});  // Values can all lie far from zero.
   ht::table<K, V> table{config};
   std::vector<std::vector<Word>> keys{streams};
@@ -527,7 +538,7 @@ struct Trial {
     const bool possible = freeze && frozen ? n == before
                           : freeze         ? settled
                                            : !s.retiring_transport_bytes && n <= table.max_shards();
-    Entry done;
+    std::optional<bool> done;
     try {
       Faults library(faults);
       done = freeze ? table.freeze(n) : frozen ? table.unfreeze(n) : table.resize_shards(n);
@@ -568,14 +579,15 @@ int main(int argc, char** argv) {
         "a frozen team shared the table", "owners changed during a migration",
         "a frozen table took edits again", "a change of team was refused",
         "a change of team failed"})
-    reached[state] = 0;
+    reached.try_emplace(state, 0u);
   if (argc > 1) {
     trial(unsigned(std::atoi(argv[1])));
     return 0;
   }
   // Thread timing decides some of these. Go on if one is still missing.
   auto missing = [] {
-    return std::ranges::any_of(reached, [](auto& state) { return state.second == 0; });
+    return std::any_of(reached.begin(), reached.end(),
+                       [](auto& state) { return state.second == 0; });
   };
   for (unsigned seed = 1; seed <= 100 || (missing() && seed <= 500); ++seed)
     trial(seed);

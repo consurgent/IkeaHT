@@ -44,8 +44,8 @@ a separate column before calling the library.
 * Indices start at zero and count requests across **all** bindings on
   a handle, including silent edits. Each accepted submission returns its
   first index. An empty span returns the next index without consuming it.
-* Supply individual keys or `std::span<const K>`. Map assignment and
-  combination take a value or a second, equal-length `std::span<const V>`.
+* Supply individual keys or `ht::span<const K>`. Map assignment and
+  combination take a value or a second, equal-length `ht::span<const V>`.
   Borrowed inputs must remain alive and unchanged through the call,
   even during callbacks. They can be reused as soon as the call returns.
 * Operations on the **same key and handle** execute in submission order.
@@ -56,6 +56,14 @@ a separate column before calling the library.
   waiting or invoking user code. A local tail can run on a later turn.
   Spans carry no implicit completion boundary. To depend on a finished
   phase, close, drive completion and start another handle.
+
+In C++20 and later, `ht::span` names `std::span`. In C++17 it is a
+read-only view of a contiguous column. Pass an array or vector directly,
+or construct `ht::span<const K>(data, count)`. A default-constructed view
+is empty. It supports `data()`, `size()`, `empty()`, indexing, iteration,
+`first(n)`, `last(n)`, `subspan(offset)` and `subspan(offset, count)`.
+Keep indices and slices in bounds. For example, `get(keys.subspan(2, 4))`
+submits four keys starting at index 2 of the input view.
 
 ## Choosing a representation
 
@@ -68,12 +76,15 @@ and −0 can be different keys. Represent other layouts explicitly,
 for example as an array of bytes. All-zero bits must represent a
 valid map value. Keys compare by **bit pattern**, even for types with
 a different `operator==`. IkeaHT stores no references to input objects.
+[Older C++17 compilers](Integration.md#choosing-the-language-standard)
+without a bit-cast intrinsic also require trivial default construction.
 
 ## Configuration
 
 The table stays at one address. Pass an [`ht::config`](../include/ikea/ht/types.hpp)
 at construction, before starting the workers. Defaults give one mutable
-worker. C++20 designated initializers follow the order below.
+worker. In C++17, assign the desired fields on an `ht::config` object.
+C++20 designated initializers follow the order below.
 
 | Field | Default | Meaning |
 |---|---:|---|
@@ -316,12 +327,12 @@ its final requests.
 The [driver](../examples/drivers.hpp) uses a launch gate and a countdown.
 No one touches the table until all threads exist. Each producer closes
 its handle and signals the countdown, including on an exception. Then
-each driver runs the same loop. Here `submitted` is a `std::latch`
+each driver runs the same loop. Here `remaining` is a `std::atomic<unsigned>`
 initialized to the number of producers and `i` is this worker's index.
 
 ```cpp
-submitted.count_down();
-while (!submitted.try_wait() || table.pending())
+--remaining;
+while (remaining.load() || table.pending())
   if (!table.progress(i))
     std::this_thread::yield();
 ```

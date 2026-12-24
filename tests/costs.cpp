@@ -5,11 +5,9 @@
 // pause that grows with the data and a merge that never happens all give
 // correct answers. Count the work instead of timing it.
 
-#include <bit>
 #include <ikea/ht.hpp>
 #include <numeric>
 #include <random>
-#include <span>
 #include <utility>
 #include <vector>
 
@@ -52,7 +50,11 @@ void growth() {
   std::mt19937_64 random(4);
   for (auto [reserved, workers] : {std::pair(false, 1u), {true, 1u}, {false, 3u}})
     for (auto& column : columns) {
-      T t({.initial_capacity = reserved ? n : 0, .seed = 53, .workers = workers});
+      ht::config options;
+      options.initial_capacity = reserved ? n : 0;
+      options.seed = 53;
+      options.workers = workers;
+      T t(options);
       unsigned migrations = 0, steps = 0;
       auto before = t.stats();
       for (Word row = 0; row < n; row += wave) {
@@ -85,7 +87,9 @@ void growth() {
 // most one handle, even with a scan and a queued tail on the same worker.
 void turns() {
   constexpr unsigned width = 16, rows = 5000;
-  T t({.probe_width = width});
+  ht::config options;
+  options.probe_width = width;
+  T t(options);
   auto fill = t.prepare();
   auto set = fill.bind(ht::op::set);
   for (unsigned i = 0; i < rows; ++i)
@@ -112,7 +116,12 @@ void turns() {
 // each side is enough to finish.
 void teams() {
   for (std::size_t budget : {std::size_t(1) << 20, std::size_t(16) << 20}) {
-    T t({.initial_capacity = 200000, .seed = 7, .workers = 3, .transport_budget = budget});
+    ht::config options;
+    options.initial_capacity = 200000;
+    options.seed = 7;
+    options.workers = 3;
+    options.transport_budget = budget;
+    T t(options);
     const auto before = t.stats();
     CHECK(before.transport_bytes && before.transport_bytes <= budget);
     auto h = t.prepare();
@@ -139,7 +148,10 @@ void teams() {
     settle(t);
     CHECK(t.stats().storage_bytes == s.storage_bytes && !t.stats().transport_bytes);
   }
-  T t({.seed = 7, .workers = 2});
+  ht::config options;
+  options.seed = 7;
+  options.workers = 2;
+  T t(options);
   Word far = 0;
   while (t.routing()(far) != 1)
     ++far;
@@ -153,7 +165,9 @@ void teams() {
 // so the move still ends in a bounded number of steps and loses nothing.
 void handovers() {
   constexpr unsigned wave = 256, waves = 1500;
-  T t({.seed = 5});
+  ht::config options;
+  options.seed = 5;
+  T t(options);
   unsigned crossings = 0, found = 0;
   std::vector<Word> keys(wave);
   for (unsigned row = 0; row < waves; ++row) {
@@ -191,12 +205,15 @@ void merging() {
   for (unsigned workers : {1u, 2u})
     for (bool frozen : {false, true})
       for (auto* column : {&distinct, &repeated}) {
-        T t({.seed = 87, .workers = workers});
+        ht::config options;
+        options.seed = 87;
+        options.workers = workers;
+        T t(options);
         CHECK(!frozen || t.freeze(workers));
         auto h = t.prepare();
         auto get = h.bind(ht::op::get, [](auto) {});
         for (unsigned i = 0; i < n; i += 256) {
-          get(std::span(*column).subspan(i, 256));
+          get(ht::span<const Word>(*column).subspan(i, 256));
           for (unsigned w = 1; w < workers; ++w)
             t.progress(w);
         }

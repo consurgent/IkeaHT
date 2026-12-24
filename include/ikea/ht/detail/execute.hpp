@@ -3,7 +3,6 @@
 #pragma once
 
 #include <algorithm>
-#include <bit>
 #include <cstring>
 #include <type_traits>
 
@@ -118,7 +117,7 @@ class Reader {
       unsigned spill = p.maybe();
       if (dense)
         selected += (m | spill) != 0;
-      if ((m & (m - 1)) | spill) [[unlikely]]
+      IKEAHT_IF_UNLIKELY ((m & (m - 1)) | spill)
         correction[deferred++] = uint8_t(i);
       // Bit 63 cannot occur in a true suffix. A miss reads the blank
       // slot and must fail verification even for an empty suffix.
@@ -126,14 +125,20 @@ class Reader {
       // GCC and x64 MSVC can branch on each mask, even to choose between
       // two addresses, so blend them instead. countr_zero(0u) is 32. Its
       // high bit marks a miss and its low bits are a safe offset.
-      const unsigned lane = std::countr_zero(m);
+#if defined(_MSC_VER) && !IKEAHT_CXX20 && !defined(__AVX2__)
+      // The C++17 bit scan checks for zero. Give just this lookup a
+      // sentinel so a miss produces 32 without an unpredictable branch.
+      const unsigned lane = countr_zero((Word{1} << Layout::lanes) | m);
+#else
+      const unsigned lane = countr_zero(m);
+#endif
       const Word miss = lane / Layout::lanes;
       auto slots = reinterpret_cast<uintptr_t>(p.slots);
       slots ^= (slots ^ reinterpret_cast<uintptr_t>(blank)) & (uintptr_t{0} - uintptr_t(miss));
       probes.address[i] = reinterpret_cast<byte*>(slots) + (lane % Layout::lanes) * fmt.stride;
       probes.quotient[i] = p.suffix() | (miss << 63);
 #else
-      probes.address[i] = m ? p.slot(std::countr_zero(m), fmt) : blank;
+      probes.address[i] = m ? p.slot(countr_zero(m), fmt) : blank;
       probes.quotient[i] = p.suffix() | (Word(!m) << 63);
 #endif
       Probes::issue_slot(fmt, probes.address[i]);
@@ -289,7 +294,7 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
       auto hits = p.hits();
       if (!hits)
         break;
-      issue(leading, p, std::countr_zero(hits));
+      issue(leading, p, countr_zero(hits));
     }
   }
   for (unsigned i = leading; i < w.size; ++i) {
@@ -305,7 +310,7 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
     if constexpr (report)
       w.answer(i, before);
     bool in_place = after.found && layout.value.fits(after.value);
-    if (in_place) [[likely]]
+    IKEAHT_IF_LIKELY (in_place)
       layout.update(slot, after.value);
     else {
       auto& here = changes[from(i)];
@@ -364,7 +369,7 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
         if (missing) {
           auto& ctrl = *probes.ctrl[i];
           auto q = probes.quotient[i];
-          if (!(unsigned(crossing) | ctrl.matches(q) | unsigned(ctrl.maybe(q)))) [[likely]] {
+          IKEAHT_IF_LIKELY (!(unsigned(crossing) | ctrl.matches(q) | unsigned(ctrl.maybe(q)))) {
             // Absence is established now. A preceding edit may still have
             // claimed the selected lane, even for an unrelated key.
             auto after = edit(i, {});
@@ -373,8 +378,8 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
             if (!after.found)
               continue;
             auto suffix = q >> Layout::fp_bits;
-            if (unsigned(!ctrl.occupied(lane)) & layout.key.fits(suffix) &
-                layout.value.fits(after.value)) [[likely]] {
+            IKEAHT_IF_LIKELY (unsigned(!ctrl.occupied(lane)) & layout.key.fits(suffix) &
+                              layout.value.fits(after.value)) {
               layout.write(probes.address[i], suffix, after.value);
               ctrl.publish(lane, q);
               ++here.net;
@@ -388,7 +393,7 @@ void edit_wave(Overflow::Work& work, Generation& active, Generation* source, Wav
           // row has just filled this slot.
           predicted[i] = uint8_t(lane);
         }
-        if (matches(i, layout)) [[likely]]
+        IKEAHT_IF_LIKELY (matches(i, layout))
           replace(i, layout);
         else
           exact.apply(here, crossing ? &changes[1] : nullptr, i, edit);

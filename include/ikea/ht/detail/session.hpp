@@ -118,7 +118,7 @@ struct Session {
     return no_index;
   }
   void check() const noexcept {
-    if (closed()) [[unlikely]]
+    IKEAHT_IF_UNLIKELY (closed())
       contract_violation("submission on a closed handle");
   }
 

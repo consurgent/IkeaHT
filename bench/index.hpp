@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -43,7 +42,8 @@ struct Work {
   }
   // Mixed work adds to one window in four and reads the other three.
   bool adds(std::size_t first) const { return first / window % 4 == 0; }
-  void each(std::size_t least, auto use) const {
+  template <class F>
+  void each(std::size_t least, F use) const {
     const auto step = std::max(least, window), n = keys.size();
     for (std::size_t i = 0; i < n; i += step) {
       auto count = std::min(step, n - i);
@@ -68,12 +68,13 @@ struct Index {
 // Hold n workers until all arrive. The last runs a step before release.
 class Gate {
   const unsigned n;
-  alignas(64) std::atomic<unsigned> arrived{};
-  alignas(64) std::atomic<unsigned> turn{};
+  alignas(64) std::atomic<unsigned> arrived{0};
+  alignas(64) std::atomic<unsigned> turn{0};
 
  public:
   explicit Gate(unsigned workers) : n(workers) {}
-  void operator()(auto step) {
+  template <class F>
+  void operator()(F step) {
     auto now = turn.load(std::memory_order_relaxed);
     if (arrived.fetch_add(1, std::memory_order_acq_rel) + 1 == n) {
       step();

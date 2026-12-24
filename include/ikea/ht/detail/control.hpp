@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <bit>
-
 #include "layout.hpp"
 #include "word.hpp"
 // MSVC x64 provides SSE2 without defining __SSE2__.
@@ -112,7 +110,7 @@ struct alignas(64) Ctrl {
     auto best = vminvq_u16(vminq_u16(lo, hi));
     return (best & 31) | (best >> 15 << 5);
 #else
-    return std::countr_zero(Word(matches(q)) | Word(vacant()) << 32);
+    return countr_zero(Word(matches(q)) | Word(vacant()) << 32);
 #endif
   }
 
@@ -133,8 +131,8 @@ inline unsigned first_lanes(unsigned mask, unsigned n) noexcept {
 #if defined(__BMI2__)
   return _pdep_u32(unsigned(ones(n)), mask);
 #else
-  for (auto k = unsigned(std::popcount(mask)); k > n; --k)
-    mask ^= std::bit_floor(mask);
+  for (auto k = unsigned(popcount(mask)); k > n; --k)
+    mask ^= bit_floor(mask);
   return mask;
 #endif
 }

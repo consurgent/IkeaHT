@@ -4,8 +4,8 @@
 
 #include <atomic>
 #include <exception>
+#include <future>
 #include <ikea/ht.hpp>
-#include <latch>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -19,13 +19,13 @@ std::vector<ikea::ht::completion> drive(Table& table, Submit submit) {
   const unsigned n = table.workers();
   std::vector<ikea::ht::completion> results(n);
   std::vector<std::exception_ptr> errors(n);
-  std::latch start(1), submitted(n);
-  bool launched = false;
+  std::promise<bool> gate;
+  const auto start = gate.get_future().share();
+  std::atomic<unsigned> remaining{n};
   std::atomic<bool> stop = false;
 
   auto run = [&](unsigned i) {
-    start.wait();
-    if (!launched)
+    if (!start.get())
       return;
     try {
       auto h = table.prepare(i, [&, i](auto c) noexcept { results[i] = c; });
@@ -36,8 +36,8 @@ std::vector<ikea::ht::completion> drive(Table& table, Submit submit) {
       errors[i] = std::current_exception();
       stop = true;
     }
-    submitted.count_down();
-    while (!submitted.try_wait() || table.pending())
+    --remaining;
+    while (remaining.load() || table.pending())
       if (!table.progress(i))
         std::this_thread::yield();
   };
@@ -48,14 +48,13 @@ std::vector<ikea::ht::completion> drive(Table& table, Submit submit) {
   try {
     for (unsigned i = 1; i < n; ++i)
       peers.emplace_back(run, i);
-    launched = true;
   } catch (...) {
-    start.count_down();
+    gate.set_value(false);
     for (auto& peer : peers)
       peer.join();
     throw;
   }
-  start.count_down();
+  gate.set_value(true);
   run(0);
   for (auto& peer : peers)
     peer.join();

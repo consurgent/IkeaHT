@@ -46,7 +46,7 @@ struct Cell {
     for (int i = 1; i < argc; ++i) {
       const std::string text = argv[i], name = text.substr(0, text.find('='));
       const auto rest = text.substr(std::min(text.size(), name.size() + 1));
-      if (words.contains(name))
+      if (words.count(name))
         *words.at(name) = rest;
       else
         *numbers.at(name) = unsigned(std::stoul(rest));
@@ -105,7 +105,8 @@ struct Input {
     check(c.keys == "dense", "keys are wide, near, far, pair or dense");
     return i + absent * total;
   }
-  void shuffle(auto& rows) {
+  template <class Rows>
+  void shuffle(Rows& rows) {
     for (auto n = rows.size(); n > 1; --n)
       std::swap(rows[n - 1], rows[random() % n]);
   }
@@ -234,7 +235,7 @@ Word now() {
 std::size_t memory(const char* field) {
   std::ifstream in("/proc/self/status");
   for (std::string line; std::getline(in, line);)
-    if (line.starts_with(field))
+    if (line.compare(0, std::char_traits<char>::length(field), field) == 0)
       return std::stoull(line.substr(line.find(':') + 1)) * 1024;
   return 0;
 }

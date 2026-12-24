@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <ikea/ht/detail/reduction.hpp>
@@ -19,6 +18,14 @@
 #include "check.hpp"
 
 using namespace ikea::ht::detail;
+// Include the zero and full masks that the compiler intrinsics leave undefined.
+static_assert(countr_zero(0u) == 32 && countr_zero(Word{}) == 64);
+static_assert(countr_one(~0u) == 32 && countr_one(~Word{}) == 64);
+static_assert(bit_width(Word{}) == 0 && bit_width(~Word{}) == 64);
+static_assert(bit_floor(0u) == 0 && bit_ceil(0u) == 1 && bit_ceil(3u) == 4);
+static_assert(!has_single_bit(0u) && has_single_bit(Word{1} << 63));
+static_assert(popcount(~Word{}) == 64);
+
 std::mt19937_64 random_bits(1);
 Word draw(Word n = 0) {
   return n ? random_bits() % n : random_bits();
@@ -32,6 +39,37 @@ Field field(unsigned bytes) {
   return {draw() & ~mask, mask, bytes};
 }
 
+// Compare each mask operation with a loop independent of the compiler
+// intrinsics, including empty masks, full runs and isolated high bits.
+template <class T>
+void bit_masks(T x) {
+  constexpr int digits = sizeof(T) * 8;
+  int width = 0, zeros = digits, count = 0;
+  T floor = 0;
+  for (int i = 0; i < digits; ++i)
+    if (x & (T(1) << i)) {
+      width = i + 1;
+      zeros = std::min(zeros, i);
+      floor = T(1) << i;
+      ++count;
+    }
+  // Earlier C++20 libraries returned the unsigned input type from bit_width.
+  CHECK(int(bit_width(x)) == width && bit_floor(x) == floor);
+  CHECK(countr_zero(x) == zeros && countr_one(T(~x)) == zeros);
+  CHECK(popcount(x) == count && has_single_bit(x) == (count == 1));
+  if (width < digits || count == 1)
+    CHECK(bit_ceil(x) == (count == 1 ? x : T(1) << width));
+}
+void bits_and_runs() {
+  for (unsigned n = 0; n <= 64; ++n) {
+    for (Word x : {ones(n), ~ones(n), ones(n) & ~ones(n / 2), any_width()}) {
+      bit_masks(x);
+      bit_masks(unsigned(x));
+      bit_masks(uint16_t(x));
+    }
+  }
+}
+
 // A key and its code determine each other, and so do a code and its place.
 void addresses() {
   for (unsigned i = 0; i < 100000; ++i) {
@@ -40,10 +78,11 @@ void addresses() {
       mix = Permutation(draw());
     auto x = any_width();
     CHECK(mix.key(mix(x)) == x && mix(mix.key(x)) == x);
-    CHECK(std::bit_width(mix(x)) <= std::max(24, int(std::bit_width(x))));
+    CHECK(int(bit_width(mix(x))) <= std::max(24, int(bit_width(x))));
   }
   for (Layout g(1, false);; g = g.next()) {
-    CHECK(std::bit_width(g.mask) - int(g.shift) <= 3 && int(g.shift) <= std::bit_width(g.mask));
+    const int bits = int(bit_width(g.mask));
+    CHECK(int(g.shift) <= bits && bits <= int(g.shift) + 3);
     const bool last = g.half() && g.regions == Layout::max_regions;
     for (unsigned i = 0; i < 5000; ++i) {
       auto x = draw(), q = x >> g.shift;
@@ -56,7 +95,7 @@ void addresses() {
     if (last)
       break;
     // Packed records move unchanged until the overlap would be too wide.
-    CHECK(g.next().shift == g.shift || std::bit_width(g.next().mask) > int(g.shift) + 3);
+    CHECK(g.next().shift == g.shift || int(bit_width(g.next().mask)) > int(g.shift) + 3);
   }
 }
 
@@ -85,12 +124,12 @@ void masks() {
     CHECK(thirds(c, 1) == upper[1] && thirds(c, 2) == upper[2] && fp_bit(c, bit) == ones);
     const unsigned lane = c.preferred(q);
     CHECK((lane < 32) == bool(hits));
-    CHECK(lane % 32 == std::countr_zero(hits ? hits : vacant ? vacant : 1u) % 32u);
+    CHECK(lane % 32 == countr_zero(hits ? hits : vacant ? vacant : 1u) % 32u);
     const auto n = unsigned(draw(33));
-    if (n <= unsigned(std::popcount(hits | vacant))) {
+    if (n <= unsigned(popcount(hits | vacant))) {
       auto first = first_lanes(hits | vacant, n), rest = (hits | vacant) ^ first;
-      CHECK(!(first & ~(hits | vacant)) && std::popcount(first) == int(n));
-      CHECK(!rest || !first || std::bit_width(first) <= std::countr_zero(rest));
+      CHECK(!(first & ~(hits | vacant)) && popcount(first) == int(n));
+      CHECK(!rest || !first || int(bit_width(first)) <= countr_zero(rest));
     }
     c.mark(q);
     CHECK(c.maybe(q) && c.matches(q) == hits && c.vacant() == vacant);
@@ -131,7 +170,7 @@ void slots() {
     CHECK(from.front() == fence);
     CHECK(std::all_of(from.end() - 64, from.end(), [&](byte b) { return b == fence; }));
 
-    const unsigned mask = draw(4) ? unsigned(draw()) : ~0u, n = unsigned(std::popcount(mask));
+    const unsigned mask = draw(4) ? unsigned(draw()) : ~0u, n = unsigned(popcount(mask));
     const unsigned take = unsigned(draw(n + 1));
     std::array<Word, 33> codes{}, values{};
     codes[take] = values[take] = 123;
@@ -139,8 +178,8 @@ void slots() {
     decoder.unpack(first_lanes(mask, take), codes.data(), values.data());
     CHECK(codes[take] == 123 && values[take] == 123);
     for (unsigned i = 0, m = mask; i < take; ++i, m &= m - 1) {
-      auto& row = rows[std::countr_zero(m)];
-      auto one = decoder.at(std::countr_zero(m));
+      auto& row = rows[countr_zero(m)];
+      auto one = decoder.at(countr_zero(m));
       CHECK(codes[i] == row.code && values[i] == row.value);
       CHECK(one.code == row.code && one.value == row.value);
     }
@@ -155,7 +194,7 @@ void slots() {
     auto expected = to;
     unsigned moved = 0;
     for (unsigned m = mask; m && start + moved < 32; m &= m - 1, ++moved) {
-      unsigned lane = unsigned(std::countr_zero(m));
+      unsigned lane = unsigned(countr_zero(m));
       joined.publish(start + moved, left.lanes[lane]);
       left.erase(lane);
       std::copy_n(from.data() + 1 + lane * stride, stride,
@@ -294,8 +333,8 @@ void back_yard() {
         size_t rows = 0;
         for (size_t j = 0; j < yards[s].group_count(); ++j)
           for (auto m = yards[s].occupied(j); m; m &= m - 1, ++rows)
-            CHECK(truth[s].at(yards[s].entry(j, std::countr_zero(m))->code) ==
-                  yards[s].entry(j, std::countr_zero(m))->value);
+            CHECK(truth[s].at(yards[s].entry(j, countr_zero(m))->code) ==
+                  yards[s].entry(j, countr_zero(m))->value);
         CHECK(rows == truth[s].size());
       }
     }
@@ -350,6 +389,7 @@ void groups() {
 }
 
 int main() {
+  bits_and_runs();
   addresses();
   masks();
   slots();

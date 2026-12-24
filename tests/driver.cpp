@@ -27,7 +27,12 @@ struct Partial {
 };
 
 int main() {
-  ht::table<unsigned, unsigned> t({.seed = 19, .workers = 3, .box_capacity = 3, .credits = 2});
+  ht::config options;
+  options.seed = 19;
+  options.workers = 3;
+  options.box_capacity = 3;
+  options.credits = 2;
+  ht::table<unsigned, unsigned> t(options);
   try {
     example::drive<Partial>(t, [](unsigned, auto&, const auto&) { CHECK(false); });
     CHECK(false);

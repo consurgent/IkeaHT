@@ -5,7 +5,6 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -17,18 +16,30 @@
 #include "ht/detail/team.hpp"
 #include "ht/detail/word.hpp"
 #include "ht/detail/worker.hpp"
+#include "ht/span.hpp"   // IWYU pragma: export
 #include "ht/types.hpp"  // IWYU pragma: export
 
 namespace ikea::ht {
-template <detail::Payload Key, detail::ValueType Value>
+// Keep the public constrained declarations in C++20. In C++17 the class
+// bodies check payloads and enable_if selects the valid overloads.
+#if IKEAHT_CXX20
+#define IKEAHT_KEY detail::Payload
+#define IKEAHT_VALUE detail::ValueType
+#else
+#define IKEAHT_KEY class
+#define IKEAHT_VALUE class
+#endif
+
+template <IKEAHT_KEY Key, IKEAHT_VALUE Value>
 class table;
 
 /// A copy of a mutable team's routing rule. It owns no storage and
 /// can be shared across threads or kept after the table is gone.
 /// Use it to place upstream work. Every handle still accepts any key.
-template <detail::Payload Key>
+template <IKEAHT_KEY Key>
 class routing {
-  template <detail::Payload K, detail::ValueType V>
+  static_assert(detail::payload<Key>, "unsupported IkeaHT payload");
+  template <IKEAHT_KEY K, IKEAHT_VALUE V>
   friend class table;
   detail::Permutation mix;
   detail::Assignment placement;
@@ -43,7 +54,14 @@ class routing {
   }
   /// Equal rules send every key to the same worker. The comparison
   /// includes the permutation, team size and assignment period.
+#if IKEAHT_CXX20
   bool operator==(const routing&) const = default;
+#else
+  constexpr bool operator==(const routing& other) const noexcept {
+    return mix == other.mix && placement == other.placement;
+  }
+  constexpr bool operator!=(const routing& other) const noexcept { return !(*this == other); }
+#endif
 };
 
 /// A copyable callable returned by handle::bind. The operation fixes
@@ -52,9 +70,10 @@ class routing {
 /// handle. Use closed() to check for closure from a callback. Submitting
 /// after close or reentering a worker terminates. The calls themselves
 /// are nonthrowing. Argument construction happens before the call.
-template <class Action, detail::Payload... Columns>
+template <class Action, IKEAHT_KEY... Columns>
 class binding {
-  template <detail::Payload, detail::ValueType>
+  static_assert((detail::payload<Columns> && ...), "unsupported IkeaHT payload");
+  template <IKEAHT_KEY, IKEAHT_VALUE>
   friend class handle;
   std::shared_ptr<detail::Session> session;
   detail::Command* command;
@@ -84,8 +103,14 @@ class binding {
   /// Queue a scan. Its index is shared by every row. To divide a traversal,
   /// finish all producers' edits, then submit scan_scope::partition once
   /// per worker. Stopping one partition leaves the others running.
+#if IKEAHT_CXX20
   index_type operator()(scan_scope scope) const noexcept
     requires(sizeof...(Columns) == 0)
+#else
+  template <std::size_t N = sizeof...(Columns),
+            std::enable_if_t<(N == sizeof...(Columns) && N == 0), int> = 0>
+  index_type operator()(scan_scope scope) const noexcept
+#endif
   {
     session->check();
     return session->producer.traverse(*command, scope);
@@ -95,8 +120,14 @@ class binding {
   /// arrive during or after the call. Unequal lengths or too few indices
   /// reject the whole call, return no_index and fail the completion.
   /// Empty columns return the next index without consuming it.
+#if IKEAHT_CXX20
   index_type operator()(std::span<const Columns>... columns) const noexcept
     requires(sizeof...(Columns) > 0)
+#else
+  template <std::size_t N = sizeof...(Columns),
+            std::enable_if_t<(N == sizeof...(Columns) && N > 0), int> = 0>
+  index_type operator()(span<const Columns>... columns) const noexcept
+#endif
   {
     session->check();
     return session->producer.submit(*command, columns...);
@@ -122,8 +153,11 @@ class binding {
 /// wait for a peer to supply a transport credit. Throwing result visitors
 /// are recorded in completion::callback_error and delivery continues.
 /// Check the completion even if all submissions returned valid indices.
-template <detail::Payload Key, detail::ValueType Value = void>
+template <IKEAHT_KEY Key, IKEAHT_VALUE Value = void>
 class handle {
+  static_assert(detail::payload<Key>, "unsupported IkeaHT key type");
+  static_assert(detail::payload<Value> || std::is_same_v<Value, void>,
+                "unsupported IkeaHT value type");
   friend class table<Key, Value>;
   std::shared_ptr<detail::Session> token;
   explicit handle(std::shared_ptr<detail::Session> s) : token(std::move(s)) {}
@@ -220,8 +254,13 @@ class handle {
   /// invoke the same const, nonthrowing edit(key, found, value&, operand).
   /// The value must be a writable lvalue reference. The operand is a copy.
   /// The optional producer visitor receives the prior state.
+#if IKEAHT_CXX20
   template <class E, class F = detail::Silent>
     requires(!std::is_void_v<Value>)
+#else
+  template <class E, class F = detail::Silent, class V = Value,
+            std::enable_if_t<!std::is_void_v<V> && std::is_same_v<V, Value>, int> = 0>
+#endif
   auto bind(op::combine_t, E&& edit, F&& f = {}) {
     return install<op::combine_t>(std::forward<E>(edit), std::forward<F>(f));
   }
@@ -241,8 +280,11 @@ class handle {
 /// The application drives the workers. Give each worker one exclusive
 /// driver, including calls through its handles and bindings. Synchronize
 /// all drivers before inspecting mutable storage or changing the team.
-template <detail::Payload Key, detail::ValueType Value = void>
+template <IKEAHT_KEY Key, IKEAHT_VALUE Value = void>
 class table {
+  static_assert(detail::payload<Key>, "unsupported IkeaHT key type");
+  static_assert(detail::payload<Value> || std::is_same_v<Value, void>,
+                "unsupported IkeaHT value type");
   detail::Team team;
 
   template <class Session, class... Args>
@@ -320,8 +362,12 @@ class table {
   }
   /// Also request a nonthrowing finish(completion) notification on worker
   /// zero after the sequence closes. The handle still exposes outcome().
+#if IKEAHT_CXX20
   template <class F>
     requires std::is_invocable_v<std::decay_t<F>&, completion>
+#else
+  template <class F, std::enable_if_t<std::is_invocable_v<std::decay_t<F>&, completion>, int> = 0>
+#endif
   handle<Key, Value> prepare(F&& finish) {
     return prepare(0, std::forward<F>(finish));
   }
@@ -366,4 +412,6 @@ class table {
   /// Walks the regions and their overflow banks, including a migrating source.
   statistics stats() const { return team.stats(); }
 };
+#undef IKEAHT_KEY
+#undef IKEAHT_VALUE
 }  // namespace ikea::ht

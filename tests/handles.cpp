@@ -18,9 +18,9 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -30,6 +30,14 @@ namespace ht = ikea::ht;
 using T = ht::table<unsigned, unsigned>;
 using H = ht::handle<unsigned, unsigned>;
 using R = ht::result<unsigned, unsigned>;
+
+#if IKEAHT_CXX20
+template <class K, class V>
+concept CanNameTable = requires { typename ht::table<K, V>; };
+static_assert(CanNameTable<unsigned, void> && CanNameTable<unsigned, float>);
+static_assert(!CanNameTable<void, unsigned> && !CanNameTable<unsigned, const unsigned>);
+static_assert(std::is_same_v<ht::span<const unsigned>, std::span<const unsigned>>);
+#endif
 
 void drain(T& t) {
   while (t.pending())
@@ -161,6 +169,53 @@ void exceptions() {
   CHECK(thrown.expired() && get.closed());
 }
 
+// A valid payload need not have a default constructor. Test the same
+// conversion in a key, a stored value and the all-zero value on a miss.
+void columns() {
+  struct Id {
+#if IKEAHT_HAS_BIT_CAST
+    Id() = delete;
+#else
+    Id() = default;
+#endif
+    explicit Id(unsigned n) : n(n) {}
+    unsigned n;
+  };
+  ht::table<Id, Id> table;
+  auto h = table.prepare();
+  struct Extended : Id {
+    unsigned extra;
+  };
+  using Column = ht::span<const Id>;
+  static_assert(!std::is_constructible_v<Column, Extended*, std::size_t>);
+  static_assert(!std::is_constructible_v<Column, const std::vector<Extended>&>);
+  static_assert(!std::is_constructible_v<ht::span<const bool>, const std::vector<bool>&>);
+  const Id keys[] = {Id(31), Id(32), Id(33)};
+  const std::array<Id, 3> values = {Id(10), Id(20), Id(30)};
+  h.bind(ht::op::set)(keys, values);
+  std::vector<Id> query = {Id(33), Id(31), Id(10)};
+  std::array<unsigned, 3> answers{};
+  auto get = h.bind(ht::op::get, [&](auto r) {
+    // Indices include the earlier set calls on this handle.
+    auto i = r.index - values.size();
+    CHECK(i < query.size() && query[i].n == r.key.n);
+    CHECK(r.found == (i != 2));
+    answers[i] = r.value.n;
+  });
+  Column view(query.data(), query.size());
+  CHECK(view.data() == query.data() && view.size() == query.size());
+  CHECK(view.first(0).empty() && view.last(0).empty() && view.subspan(view.size()).empty());
+  CHECK(get(Column{}) == values.size());
+  CHECK(get(view.first(1)) == values.size());
+  CHECK(get(view.subspan(1, 1)) == values.size() + 1);
+  CHECK(get(view.last(1)) == values.size() + 2);
+  h.close();
+  while (table.pending())
+    table.progress();
+  CHECK(h.outcome() && h.outcome().delivered == query.size());
+  CHECK((answers == std::array<unsigned, 3>{30, 10, 0}));
+}
+
 // Everything a driver calls is noexcept. Setup reports misuse by throwing.
 void signatures() {
   T t;
@@ -168,12 +223,18 @@ void signatures() {
   auto get = h.bind(ht::op::get, [](R) {});
   auto set = h.bind(ht::op::set);
   auto scan = h.bind(ht::op::scan, [](R) {});
-  std::span<const unsigned> column;
+  ht::span<const unsigned> column;
   static_assert(noexcept(get(7u)) && noexcept(get(column)) && noexcept(get.closed()));
   static_assert(noexcept(set(7u, 1u)) && noexcept(set(column, column)) && noexcept(scan()));
   static_assert(noexcept(h.close()) && noexcept(h.done()) && noexcept(h.outcome()));
   static_assert(noexcept(t.progress(0)) && noexcept(t.pending()) && noexcept(t.settled()));
   static_assert(sizeof(ht::index_type) == 8);
+  static_assert(!std::is_invocable_v<decltype(get)>);
+  static_assert(!std::is_invocable_v<decltype(get), ht::scan_scope>);
+  static_assert(!std::is_invocable_v<decltype(set), unsigned>);
+  static_assert(!std::is_invocable_v<decltype(get), std::vector<unsigned short>&>);
+  static_assert(std::is_invocable_v<decltype(get), const std::array<unsigned, 4>&>);
+  static_assert(std::is_invocable_v<decltype(scan), ht::scan_scope>);
   auto refuses = [](auto error, auto call) {
     try {
       call();
@@ -194,16 +255,29 @@ void signatures() {
   auto reader = t.prepare(2);
   refuses(logic_error(""), [&] { reader.bind(ht::op::set); });
   refuses(logic_error(""), [&] { (void)t.routing(); });
-  for (auto c :
-       {ht::config{.probe_width = 0}, ht::config{.probe_width = 257}, ht::config{.workers = 0},
-        ht::config{.box_capacity = 0}, ht::config{.box_capacity = 257}, ht::config{.credits = 1}})
+  auto invalid = [&](unsigned ht::config::* member, unsigned value) {
+    ht::config c;
+    c.*member = value;
     refuses(invalid_argument(""), [&] { T bad(c); });
-  for (auto c :
-       {ht::config{.workers = 2, .transport_budget = 0},
-        ht::config{.workers = 1024, .credits = ~0u}, ht::config{.initial_capacity = SIZE_MAX}})
+  };
+  invalid(&ht::config::probe_width, 0);
+  invalid(&ht::config::probe_width, 257);
+  invalid(&ht::config::workers, 0);
+  invalid(&ht::config::box_capacity, 0);
+  invalid(&ht::config::box_capacity, 257);
+  invalid(&ht::config::credits, 1);
+
+  ht::config no_transport, excessive, oversized;
+  no_transport.workers = 2;
+  no_transport.transport_budget = 0;
+  excessive.workers = 1024;
+  excessive.credits = ~0u;
+  oversized.initial_capacity = SIZE_MAX;
+  for (auto c : {no_transport, excessive, oversized})
     if (c.initial_capacity == 0 || sizeof(std::size_t) > 4)
       refuses(length_error(""), [&] { T bad(c); });
-  T single({.transport_budget = 0});
+  no_transport.workers = 1;
+  T single(no_transport);
   refuses(length_error(""), [&] { (void)single.resize_shards(2); });
   CHECK(single.workers() == 1 && !single.stats().transport_bytes);
 }
@@ -211,7 +285,9 @@ void signatures() {
 // Start just below the last index instead of submitting 2^64 requests.
 void last_index() {
   using namespace ht::detail;
-  Team team({.probe_width = 4}, true);
+  ht::config options;
+  options.probe_width = 4;
+  Team team(options, true);
   auto& w = team.at(0);
   auto finish = [](ht::completion) noexcept {};
   Listener<decltype(finish)> session(w, finish);
@@ -270,7 +346,7 @@ const std::map<std::string, std::pair<const char*, void (*)(T&, H&)>> mistakes{
       [](T&, H& h) {
         auto erase = h.bind(ht::op::erase);
         h.close();
-        erase(std::span<const unsigned>{});
+        erase(ht::span<const unsigned>{});
       }}},
     {"closed-scan",
      {closed,
@@ -334,16 +410,21 @@ int main(int argc, char** argv) {
   const std::string self = argv[0], log = self + ".log";
   if (argc == 2)
     return check_mistake(argv[1], log);
+  ht::config narrow, small, team;
+  narrow.probe_width = 1;
+  small.probe_width = 4;
+  team.workers = 2;
+  team.box_capacity = 4;
   for (auto when : {installing, visiting, destroying})
     for (auto what : {shut, release, replace, fail})
       for (bool own : {true, false})
         for (unsigned rows : {0u, 1u, 9u})
-          for (auto config : {ht::config{.probe_width = 1}, ht::config{.probe_width = 4},
-                              ht::config{}, ht::config{.workers = 2, .box_capacity = 4}})
+          for (auto config : {narrow, small, ht::config{}, team})
             if (what != fail || when != destroying)
               release_at(when, what, own, rows, config);
   exceptions();
   signatures();
+  columns();
   last_index();
   for (auto& [name, mistake] : mistakes)
     if (std::system(("\"" + self + "\" " + name).c_str())) {

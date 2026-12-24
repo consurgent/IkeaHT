@@ -3,7 +3,6 @@
 #pragma once
 
 #include <algorithm>
-#include <bit>
 #include <cassert>
 #include <type_traits>
 #include <utility>
@@ -47,7 +46,7 @@ struct Cursor {
       unsigned bucket = region * buckets + unsigned(group);
       unsigned mask = front ? g.occupied(bucket) : back.occupied(group - buckets);
       mask &= ~0u << lane;
-      unsigned count = std::popcount(mask);
+      unsigned count = popcount(mask);
       unsigned take = std::min(count, limit - out.size);
       auto used = take < count ? first_lanes(mask, take) : mask;
       if (used && front) {
@@ -55,13 +54,13 @@ struct Cursor {
         out.size += take;
       } else {
         for (auto bits = used; bits; bits &= bits - 1) {
-          auto row = back.entry(group - buckets, std::countr_zero(bits));
+          auto row = back.entry(group - buckets, countr_zero(bits));
           out.codes[out.size] = row->code;
           out.values[out.size++] = row->value;
         }
       }
       if (used != mask) {
-        lane = std::countr_zero(mask ^ used);
+        lane = countr_zero(mask ^ used);
         return false;
       }
       lane = 0;
@@ -196,7 +195,7 @@ class Owner {
     if (!active)
       store.start({w.codes, w.size}, assigned ? Words(w.values, w.size) : Words{});
     observe();
-    if (cold_regions && w.size >= Layout::lanes) [[unlikely]]
+    IKEAHT_IF_UNLIKELY (cold_regions && w.size >= Layout::lanes)
       prepare_reservation();
     ++version;
     if (source) {
@@ -213,7 +212,7 @@ class Owner {
   Cursor begin_scan(scan_scope scope = scan_scope::all) noexcept {
     observe();
     ++scans;
-    return {.version = version, .whole = store.frozen && scope == scan_scope::all};
+    return {version, 0, 0, 0, false, store.frozen && scope == scan_scope::all};
   }
   void end_scan() noexcept {
     assert(scans);

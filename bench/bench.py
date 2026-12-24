@@ -22,6 +22,7 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -83,7 +84,8 @@ def sh(*command, **options):
 class Variant:
     """A probe linked against one version of the headers."""
 
-    def __init__(self, name, args):
+    def __init__(self, name, args, standard=None):
+        self.standard = standard or args.std
         self.name, self.map, self.best = name, "ikeaht", False
         if name == "boost":
             self.map, name = "boost", "."
@@ -95,12 +97,27 @@ class Variant:
             commit = sh("git", "-C", ROOT, "rev-parse", "--verify", name + "^{commit}")
             self.include = CACHE / "include" / commit.strip()
             if not self.include.exists():
-                self.include.mkdir(parents=True)
-                tar = subprocess.Popen(
-                    ["git", "-C", ROOT, "archive", commit.strip() + ":include"],
-                    stdout=subprocess.PIPE,
-                )
-                sh("tar", "x", "-C", self.include, stdin=tar.stdout)
+                # Two compiler or language comparisons can start together.
+                # Publish a revision only once all its headers are present.
+                self.include.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=self.include.parent) as tmp:
+                    archive = Path(tmp) / "headers.tar"
+                    sh(
+                        "git",
+                        "-C",
+                        ROOT,
+                        "archive",
+                        "-o",
+                        archive,
+                        commit.strip(),
+                        "include",
+                    )
+                    sh("tar", "xf", archive, "-C", tmp)
+                    try:
+                        (Path(tmp) / "include").rename(self.include)
+                    except OSError:
+                        if not self.include.is_dir():
+                            raise
         self.headers = sorted(self.include.rglob("*.hpp"))
         self.args = args
 
@@ -112,7 +129,13 @@ class Variant:
 
     def build(self):
         args = self.args
-        flags = ["-std=c++20", "-O3", "-DNDEBUG", "-pthread", *args.flags.split()]
+        flags = [
+            f"-std=c++{self.standard}",
+            "-O3",
+            "-DNDEBUG",
+            "-pthread",
+            *args.flags.split(),
+        ]
         compiler = [*args.cxx.split(), *flags]
         boost = ["-isystem", args.boost] if args.boost else []
 
@@ -141,7 +164,9 @@ class Variant:
         self.object = objects[0]
         self.probe = CACHE / ("probe-" + "-".join(o.stem[:8] for o in objects))
         if not self.probe.exists():
-            sh(*compiler, *objects, "-o", self.probe)
+            part = self.probe.with_suffix(f".{os.getpid()}")
+            sh(*compiler, *objects, "-o", part)
+            part.rename(self.probe)
         return self
 
     def ways(self, cell):
@@ -395,6 +420,17 @@ def parse():
     p.add_argument("--seconds", type=float, default=60, help="time limit (default 60)")
     p.add_argument("--seed", type=int, default=random.SystemRandom().randrange(2000))
     p.add_argument("--cxx", default=os.getenv("CXX", "c++"))
+    p.add_argument(
+        "--std",
+        choices=["17", "20", "23"],
+        default="20",
+        help="C++ standard for both versions (default 20)",
+    )
+    p.add_argument(
+        "--base-std",
+        choices=["17", "20", "23"],
+        help="override --std for the old version only",
+    )
     p.add_argument("--flags", default="-march=native")
     p.add_argument("--boost", default=os.getenv("BOOST"), help="Boost 1.90 headers")
     args = p.parse_args()
@@ -414,14 +450,14 @@ def parse():
 
 def main():
     args, names, space = parse()
-    old = Variant(names[0] if names else "HEAD", args).build()
+    old = Variant(names[0] if names else "HEAD", args, args.base_std).build()
     new = Variant(names[1] if len(names) > 1 else ".", args).build()
     # Between different maps, let each use its budget in its own best way.
     old.best = new.best = old.map != new.map
-    print(f"{'':12}{'code lines':>11}{'.text':>9}")
+    print(f"{'':12}{'C++':>5}{'code lines':>11}{'.text':>9}")
     for v in (old, new):
         if v.map == "ikeaht":
-            print(f"{v.name[:12]:12}{v.lines():11,}{v.text():9,}")
+            print(f"{v.name[:12]:12}{v.standard:>5}{v.lines():11,}{v.text():9,}")
     if old.probe == new.probe and old.map == new.map:
         print("The two versions have the same headers.")
     survey(args, old, new, space)

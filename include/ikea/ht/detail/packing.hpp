@@ -3,7 +3,6 @@
 #pragma once
 
 #include <algorithm>
-#include <bit>
 #include <cstring>
 #if defined(__AVX512BW__) && defined(__AVX512VL__)
 #include <immintrin.h>
@@ -25,12 +24,19 @@ struct Range {
 struct Field {
   Word base, mask;
   unsigned bytes;
+#if IKEAHT_CXX20
   bool operator==(const Field&) const = default;
+#else
+  constexpr bool operator==(const Field& other) const noexcept {
+    return base == other.base && mask == other.mask && bytes == other.bytes;
+  }
+  constexpr bool operator!=(const Field& other) const noexcept { return !(*this == other); }
+#endif
   bool fits(Word x) const { return x - base <= mask; }
   static Field pack(Range r, unsigned minimum = 0) {
     if (r.hi < r.lo)
       r = {0, 0};
-    unsigned bytes = std::max(minimum, unsigned(std::bit_width(r.hi - r.lo) + 7) / 8);
+    unsigned bytes = std::max(minimum, unsigned(bit_width(r.hi - r.lo) + 7) / 8);
     Word mask = ones(bytes * 8);
     if ((r.hi ^ r.lo) <= mask)
       return {r.lo & ~mask, mask, bytes};
@@ -42,7 +48,14 @@ struct Field {
 struct Packing {
   Field key, value;
   unsigned stride;
+#if IKEAHT_CXX20
   bool operator==(const Packing&) const = default;
+#else
+  constexpr bool operator==(const Packing& other) const noexcept {
+    return key == other.key && value == other.value && stride == other.stride;
+  }
+  constexpr bool operator!=(const Packing& other) const noexcept { return !(*this == other); }
+#endif
   Packing(Field k, Field v) : key(k), value(v), stride(k.bytes + v.bytes) {}
   static Word load(const byte* p) {
     Word w;
@@ -126,7 +139,7 @@ inline Packing estimate(Layout layout, const Permutation& mix, unsigned workers,
     keys[i] = mix.key(codes[i]);
   // Mixing scatters a trend but preserves the highest bit that varies.
   if (auto t = trend({keys, codes.size()}, rows); t.lo < t.hi) {
-    const Word varying = ones(unsigned(std::bit_width(t.lo ^ t.hi)));
+    const Word varying = ones(unsigned(bit_width(t.lo ^ t.hi)));
     k.add({codes[0] & ~varying, codes[0] | varying});
   }
   auto shift = layout.shift + Layout::fp_bits;

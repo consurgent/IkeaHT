@@ -4,9 +4,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <cassert>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <utility>
 #ifndef __wasm__
@@ -56,13 +56,19 @@ class Port {
     }
   };
 
-  // Each column of a box starts on a cache line of its own.
-  struct alignas(64) Line {
-    byte bytes[64];
+  // A column can span several cache lines. Give all boxes one aligned
+  // byte array and construct each column in it, without zeroing the rows.
+  static constexpr size_t line = 64;
+  struct Release {
+    void operator()(byte* p) const noexcept { ::operator delete[](p, std::align_val_t{line}); }
   };
-  static constexpr size_t lines(size_t bytes) { return (bytes + 63) / 64; }
+  static byte* allocate(size_t bytes) {
+    auto* p = ::operator new[](bytes, std::align_val_t{line});
+    return ::new (p) byte[bytes];
+  }
+  static constexpr size_t padded(size_t bytes) { return (bytes + line - 1) / line * line; }
   static constexpr size_t payload(unsigned rows) {
-    return 2 * lines(rows * sizeof(Word)) + lines(rows);
+    return 2 * padded(rows * sizeof(Word)) + padded(rows);
   }
 
   struct Sender {
@@ -83,7 +89,7 @@ class Port {
   std::unique_ptr<Sender[]> send;
   std::unique_ptr<Receiver[]> receive;
   std::unique_ptr<Box[]> boxes;
-  std::unique_ptr<Line[]> data;
+  std::unique_ptr<byte[], Release> data;
   std::unique_ptr<index_type[]> indices;
   unsigned incoming = 0, outgoing = 0, full = 0;
   Replies replies;
@@ -93,7 +99,7 @@ class Port {
   // cache. Stores complete in order, so each would wait for the transfer
   // before it. Request the whole column first and the transfers overlap.
   static void acquire(const Word* column, unsigned rows) noexcept {
-    for (unsigned i = 0; i < rows; i += sizeof(Line) / sizeof(Word))
+    for (unsigned i = 0; i < rows; i += line / sizeof(Word))
       prefetch_write(column + i);
   }
 
@@ -189,9 +195,8 @@ class Port {
         while (begin < b.done) {
           auto bits = b.tickets[begin / 64] >> (begin % 64);
           bool ticket = bits & 1;
-          auto n = std::min(
-              {(ticket ? unsigned(std::countr_one(bits)) : unsigned(std::countr_zero(bits))),
-               64 - begin % 64, b.done - begin});
+          auto n = std::min({(ticket ? unsigned(countr_one(bits)) : unsigned(countr_zero(bits))),
+                             64 - begin % 64, b.done - begin});
           auto rows = b.wave(begin, n);
           if (ticket)
             replies.accept(rows, b.positions + begin);
@@ -250,7 +255,7 @@ class Port {
 
   static constexpr size_t ends = sizeof(Sender) + sizeof(Receiver);
   static constexpr size_t box_bytes(unsigned rows) {
-    return sizeof(Box) + payload(rows) * sizeof(Line) + rows * sizeof(index_type);
+    return sizeof(Box) + payload(rows) + rows * sizeof(index_type);
   }
   static size_t fixed_bytes(unsigned n, unsigned rows, unsigned credits) {
     return sizeof(Port) + n * (ends + credits * box_bytes(rows));
@@ -284,19 +289,22 @@ class Port {
         send(new Sender[a.workers]),
         receive(new Receiver[a.workers]),
         boxes(new Box[size_t(a.workers) * depth]),
-        data(new Line[size_t(a.workers) * depth * payload(rows)]),
+        data(allocate(size_t(a.workers) * depth * payload(rows))),
         indices(new index_type[size_t(a.workers) * depth * capacity]),
         replies(spare) {
+    auto* box = boxes.get();
+    auto* first = data.get();
+    auto* pos = indices.get();
+    const auto column = padded(rows * sizeof(Word));
     for (unsigned i = 0; i < a.workers; ++i) {
-      send[i].slots = boxes.get() + size_t(i) * depth;
-      for (unsigned j = 0; j < depth; ++j) {
-        auto& b = send[i].slots[j];
-        const size_t k = size_t(i) * depth + j, column = lines(capacity * sizeof(Word));
-        auto* first = data.get() + k * payload(capacity);
-        b.codes = reinterpret_cast<Word*>(first);
-        b.values = reinterpret_cast<Word*>(first + column);
-        b.found = reinterpret_cast<uint8_t*>(first + 2 * column);
-        b.positions = indices.get() + k * capacity;
+      send[i].slots = box;
+      for (unsigned j = 0; j < depth; ++j, ++box) {
+        box->codes = ::new (first) Word[rows];
+        box->values = ::new (first + column) Word[rows];
+        box->found = ::new (first + 2 * column) uint8_t[rows];
+        box->positions = pos;
+        pos += rows;
+        first += payload(rows);
       }
     }
   }

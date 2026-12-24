@@ -27,6 +27,22 @@ stops as soon as the ratio is within 1%.
 later change will meet it too. A separate driver answers once and is
 forgotten. The tool lists what it doesn't cover at the end of each run.
 
+## Comparing C++ standards
+
+By default both versions use C++20. `--std` sets the language standard
+for both and `--base-std` overrides it for the first version. Use `.`
+to name the current headers explicitly.
+
+```sh
+bench/bench.py . --base-std 20 --std 17     # same headers, different standards
+bench/bench.py main --base-std 20 --std 17  # a C++20 baseline and the C++17 working tree
+bench/bench.py main --std 20                # check existing C++20 users
+```
+
+The standard applies to the whole client, including the benchmark driver
+and the C++ library it uses. Keep compiler, target and inputs fixed when
+comparing runs. Use `--seed` to repeat the workload selection.
+
 ## Against Boost
 
 ```sh

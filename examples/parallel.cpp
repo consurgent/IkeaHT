@@ -6,7 +6,6 @@
 #include <future>
 #include <ikea/ht.hpp>
 #include <iostream>
-#include <span>
 
 #include "drivers.hpp"
 
@@ -18,8 +17,11 @@ int main() {
   // Both workers can receive events for the same customer.
   constexpr unsigned workers = 2;
   const Id events[] = {7, 9, 7, 23, 9, 7, 23, 7};
-  const auto ids = std::span(events);
-  ht::table<Id, Count> counts({.initial_capacity = ids.size(), .workers = workers});
+  const auto ids = ht::span<const Id>(events);
+  ht::config options;
+  options.initial_capacity = ids.size();
+  options.workers = workers;
+  ht::table<Id, Count> counts(options);
 
   // Each driver submits its part and serves its peers through completion.
   auto results = example::drive(counts, [&](unsigned i, auto& h, const auto&) {

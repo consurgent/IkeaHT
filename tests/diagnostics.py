@@ -53,6 +53,24 @@ CASES = {
         "ht::completion)",
         "completion must accept",
     ),
+    "combine on set": (
+        "  get(7);",
+        (
+            "  ht::table<unsigned> members; auto edits = members.prepare(); "
+            "edits.bind(ht::op::combine, [](auto, bool, auto&, auto) noexcept {});"
+        ),
+        None,
+    ),
+    "wrong column type": (
+        "  get(7);",
+        "  const unsigned short ids[] = {7}; get(ids);",
+        None,
+    ),
+    "padded value": (
+        "ht::table<unsigned, unsigned> t;",
+        "ht::table<unsigned, Padded> other; ht::table<unsigned, unsigned> t;",
+        None,
+    ),
     "padded key": (
         "ht::table<unsigned, unsigned> t;",
         "ht::table<Padded> other; ht::table<unsigned, unsigned> t;",
@@ -61,12 +79,19 @@ CASES = {
 }
 
 
-def run(compiler, include):
+def run(compiler, include, standard):
     windows = Path(compiler).stem.lower() in {"cl", "clang-cl"}
     flags = (
-        ["/nologo", "/EHsc", "/std:c++20", "/permissive-", "/Zs", "/I" + str(include)]
+        [
+            "/nologo",
+            "/EHsc",
+            f"/std:c++{standard}",
+            "/permissive-",
+            "/Zs",
+            "/I" + str(include),
+        ]
         if windows
-        else ["-std=c++20", "-fsyntax-only", "-I", str(include)]
+        else [f"-std=c++{standard}", "-fsyntax-only", "-I", str(include)]
     )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "client.cpp"
@@ -101,5 +126,6 @@ def run(compiler, include):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default=os.getenv("CXX", "c++"))
+    parser.add_argument("--std", choices=["17", "20", "23"], default="20")
     args = parser.parse_args()
-    run(args.cxx, Path(__file__).resolve().parents[1] / "include")
+    run(args.cxx, Path(__file__).resolve().parents[1] / "include", args.std)

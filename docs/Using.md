@@ -69,8 +69,11 @@ A driver is the application thread currently responsible for it.
 ```cpp
 constexpr unsigned workers = 2;
 const Id events[] = {7, 9, 7, 23, 9, 7, 23, 7};
-const auto ids = std::span(events);
-ht::table<Id, Count> counts({.initial_capacity = ids.size(), .workers = workers});
+const auto ids = ht::span<const Id>(events);
+ht::config options;
+options.initial_capacity = ids.size();
+options.workers = workers;
+ht::table<Id, Count> counts(options);
 ```
 
 The event count is an upper bound. An estimate of **distinct live IDs**
@@ -104,13 +107,13 @@ drivers and returns one completed outcome per worker.
 
 ### 3. Keep serving after the last submission
 
-Inside `drive`, every thread counts down a latch after it stops
-submitting. It then does the following work, even if its own input
-was empty.
+Inside `drive`, `remaining` is an atomic counter initialized to the number
+of producers. Each driver decrements it after finishing its submissions,
+even if its own input was empty.
 
 ```cpp
-submitted.count_down();
-while (!submitted.try_wait() || table.pending())
+--remaining;
+while (remaining.load() || table.pending())
   if (!table.progress(i))
     std::this_thread::yield();
 ```
@@ -118,7 +121,7 @@ while (!submitted.try_wait() || table.pending())
 A producer can fill all its boxes for a destination and wait **inside
 submission** for that owner. Waiting at a barrier immediately after
 close could strand it. Even a completed handle only describes its own
-requests. Once the latch reaches zero, no producer can submit more work.
+requests. Once the counter reaches zero, no producer can submit more work.
 Once pending sessions reach zero too, delivery has finished. Both are necessary here.
 
 ![Suppose customer 7 belongs to region A, owned by worker 0. Both

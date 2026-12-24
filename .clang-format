@@ -9,3 +9,4 @@ ReferenceAlignment: Left
 SpaceBeforeCpp11BracedList: false
 SortIncludes: CaseSensitive
 Standard: c++20
+IfMacros: [IKEAHT_IF_LIKELY, IKEAHT_IF_UNLIKELY]
